@@ -1,0 +1,460 @@
+import asyncio
+import datetime as dt
+import logging
+import re
+import sqlite3
+import sys
+from collections.abc import AsyncGenerator, Collection, Mapping
+from importlib.metadata import version
+from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
+from typing import Final
+from unittest.mock import AsyncMock, MagicMock
+
+import pyrogram
+import pytest
+import structlog
+from inline_snapshot import snapshot
+from pyrogram.errors import (
+    ApiIdInvalid,
+    AuthKeyInvalid,
+    AuthKeyUnregistered,
+    BadMsgNotification,
+    SessionExpired,
+    SessionRevoked,
+)
+from pyrogram.handlers import MessageHandler
+from structlog.testing import capture_logs
+
+from telegram_reposter import cli, sources
+from telegram_reposter.client import TelegramApp
+
+_ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "TELEGRAM_API_ID": "94575",
+        "TELEGRAM_API_HASH": "0123abcd",
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        pytest.param({"TELEGRAM_API_HASH": "0123abcd"}, id="no-api-id"),
+        pytest.param({"TELEGRAM_API_ID": "94575"}, id="no-api-hash"),
+        pytest.param({"TELEGRAM_API_ID": "", "TELEGRAM_API_HASH": "0123abcd"}, id="empty-api-id"),
+        pytest.param({"TELEGRAM_API_ID": "94575", "TELEGRAM_API_HASH": ""}, id="empty-api-hash"),
+    ],
+)
+def test_run_needs_the_app_from_the_environment(
+    tmp_path: Path,
+    *,
+    environment: Mapping[str, str],
+) -> None:
+    with pytest.raises(
+        SystemExit,
+        match=r"^telegram-reposter: Set TELEGRAM_API_ID and TELEGRAM_API_HASH to your app's api_id and api_hash, from https://my\.telegram\.org/apps\.$",
+    ):
+        cli.command(
+            ["run", str(tmp_path / "config.yaml")],
+            environment=environment,
+        )
+
+
+@pytest.mark.parametrize(
+    "api_id",
+    [
+        pytest.param("your api_id", id="placeholder"),
+        # A digit to `str.isdigit`, but not a number to `int`.
+        pytest.param("²", id="superscript"),
+        # A number to `str.isdecimal` and to `int`, in another script.
+        pytest.param("٣", id="arabic-indic-digit"),
+        pytest.param("0", id="zero"),
+        pytest.param("2147483648", id="past-32-bits"),
+    ],
+)
+def test_run_needs_a_numeric_api_id(
+    tmp_path: Path,
+    *,
+    api_id: str,
+) -> None:
+    environment = {**_ENVIRONMENT, "TELEGRAM_API_ID": api_id}
+
+    with pytest.raises(SystemExit, match=r"^telegram-reposter: TELEGRAM_API_ID is the number your app has"):
+        cli.command(
+            ["run", str(tmp_path / "config.yaml")],
+            environment=environment,
+        )
+
+
+async def _dialogs(*, from_archive: bool) -> AsyncGenerator[SimpleNamespace]:
+    if from_archive:
+        return
+
+    for chat in (-1001, -1002, -1003):
+        yield SimpleNamespace(
+            chat=pyrogram.types.Chat(
+                id=chat,
+                type=pyrogram.enums.ChatType.CHANNEL,
+            )
+        )
+
+
+def _client() -> MagicMock:
+    client = MagicMock(spec=pyrogram.Client)
+    client.get_dialogs.side_effect = _dialogs
+    return client
+
+
+def _use_client(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    client: MagicMock,
+) -> list[tuple[str, TelegramApp, Path]]:
+    built: list[tuple[str, TelegramApp, Path]] = []
+
+    def record_build(
+        session: str,
+        *,
+        app: TelegramApp,
+        workdir: Path,
+    ) -> MagicMock:
+        built.append((session, app, workdir))
+        return client
+
+    monkeypatch.setattr(cli, "build_client", record_build)
+    return built
+
+
+def _write_config(tmp_path: Path) -> Path:
+    config: Path = tmp_path / "config.yaml"
+    config.write_text(
+        "session: account\nroutes:\n  - {name: news, sources: {chats: [-1001], folders: [News]}, targets: [-1003]}\n",
+        encoding="utf-8",
+    )
+    return config
+
+
+async def _two_chats(
+    _client: pyrogram.Client,
+    *,
+    names: Collection[str],
+) -> dict[str, frozenset[int]]:
+    return dict.fromkeys(names, frozenset({-1001, -1002}))
+
+
+def test_run_forwards_the_routes_with_the_session_beside_the_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = _write_config(tmp_path)
+    client = _client()
+    built = _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+    idle = AsyncMock()
+    monkeypatch.setattr(pyrogram, "idle", idle)
+
+    with capture_logs() as logs:
+        cli.command(
+            ["run", str(config)],
+            environment=_ENVIRONMENT,
+        )
+
+    app = TelegramApp(
+        api_id=94575,
+        api_hash="0123abcd",
+    )
+    assert built == [("account", app, tmp_path)]
+
+    idle.assert_awaited_once()
+    client.__aexit__.assert_awaited_once()
+
+    # The chat named in the route and the second chat of its folder.
+    assert logs == snapshot([{"routes": {"news": 2}, "event": "_run.ready", "log_level": "info"}])
+
+    handler = client.add_handler.call_args.args[0]
+    assert isinstance(handler, MessageHandler)
+
+    post = pyrogram.types.Message(
+        id=7,
+        chat=pyrogram.types.Chat(
+            id=-1002,
+            type=pyrogram.enums.ChatType.CHANNEL,
+        ),
+    )
+
+    with capture_logs():
+        asyncio.run(handler.callback(client, post))
+
+    client.forward_messages.assert_awaited_once_with(
+        chat_id=-1003,
+        from_chat_id=-1002,
+        message_ids=7,
+    )
+
+
+def test_main_reads_the_arguments_and_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    config: Path = tmp_path / "missing.yaml"
+    monkeypatch.setattr(sys, "argv", ["telegram-reposter", "run", str(config)])
+    for name, value in _ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+
+    request.addfinalizer(structlog.reset_defaults)
+    # pytest's own handler on the root logger would make `logging.basicConfig` do nothing.
+    monkeypatch.setattr(logging.root, "handlers", [])
+    monkeypatch.setattr(logging.root, "level", logging.root.level)
+
+    with pytest.raises(SystemExit, match=re.escape(f"telegram-reposter: {config}: No such file or directory")):
+        cli.main()
+
+    # Log lines carry the local time zone.
+    structlog.get_logger().info("test.send")
+
+    zone = dt.datetime.now().astimezone().strftime("%Z")
+    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[info\s*\] test.send\s*\n", capsys.readouterr().out)
+
+    # `kurigram`'s own lines, a reconnect at INFO among them, carry the time and zone too.
+    logging.getLogger("pyrogram.session.session").info("Restarting session due to - %s", "OSError")
+
+    assert re.fullmatch(
+        rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[INFO\] pyrogram\.session\.session:"
+        r" Restarting session due to - OSError\n",
+        capsys.readouterr().err,
+    )
+
+
+def _sqlite_error(
+    error: sqlite3.Error,
+    *,
+    code: int,
+) -> sqlite3.Error:
+    """`error` with the SQLite result code `sqlite3` sets on a real failure."""
+    error.sqlite_errorcode = code
+    return error
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        pytest.param(
+            _sqlite_error(sqlite3.OperationalError("database is locked"), code=sqlite3.SQLITE_BUSY),
+            "telegram-reposter: {tmp_path}/account.session: database is locked",
+            id="session-locked",
+        ),
+        pytest.param(
+            _sqlite_error(sqlite3.OperationalError("database table is locked"), code=sqlite3.SQLITE_LOCKED),
+            "telegram-reposter: {tmp_path}/account.session: database table is locked",
+            id="session-table-locked",
+        ),
+        pytest.param(
+            _sqlite_error(
+                sqlite3.OperationalError("attempt to write a readonly database"),
+                code=sqlite3.SQLITE_READONLY_DIRECTORY,
+            ),
+            "telegram-reposter: {tmp_path}/account.session: attempt to write a readonly database;"
+            " the file and its folder must be writable",
+            id="session-read-only",
+        ),
+        pytest.param(
+            _sqlite_error(sqlite3.OperationalError("unable to open database file"), code=sqlite3.SQLITE_CANTOPEN),
+            "telegram-reposter: {tmp_path}/account.session: unable to open database file;"
+            " the file and its folder must be writable",
+            id="session-cannot-open",
+        ),
+        *(
+            pytest.param(
+                error(),
+                f"telegram-reposter: {{tmp_path}}/account.session: Telegram ended this login ({error.ID});"
+                " delete it to log in again",
+                id=f"login-ended-{error.ID}",
+            )
+            for error in (AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked)
+        ),
+        pytest.param(
+            _sqlite_error(sqlite3.OperationalError("no such table: version"), code=sqlite3.SQLITE_ERROR),
+            "telegram-reposter: {tmp_path}/account.session: no such table: version; delete it to log in again",
+            id="session-empty",
+        ),
+        pytest.param(
+            _sqlite_error(sqlite3.DatabaseError("file is not a database"), code=sqlite3.SQLITE_NOTADB),
+            "telegram-reposter: {tmp_path}/account.session: file is not a database; delete it to log in again",
+            id="session-broken",
+        ),
+        pytest.param(
+            ConnectionError(),
+            "telegram-reposter: could not reach Telegram (ConnectionError)",
+            id="no-network-no-text",
+        ),
+        pytest.param(
+            ApiIdInvalid(),
+            "telegram-reposter: Telegram says: [400 API_ID_INVALID] - The api_id/api_hash combination is invalid.",
+            id="refused",
+        ),
+        pytest.param(
+            TimeoutError('Waited 15s to invoke "updates.GetState"'),
+            'telegram-reposter: Waited 15s to invoke "updates.GetState"',
+            id="no-network",
+        ),
+        pytest.param(
+            # `kurigram` leaves `BadMsgNotification` unannotated.
+            BadMsgNotification(20),  # type: ignore[no-untyped-call]
+            "telegram-reposter: [20] The message is too old, it cannot be verified by the server.",
+            id="not-taken",
+        ),
+        pytest.param(
+            EOFError(),
+            "telegram-reposter: the first start logs in, so run it once in a terminal",
+            id="no-terminal",
+        ),
+    ],
+)
+def test_a_failed_start_is_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    error: Exception,
+    message: str,
+) -> None:
+    client = _client()
+    client.__aenter__.side_effect = error
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == message.replace("{tmp_path}", str(tmp_path))
+
+
+def test_a_second_ctrl_c_exits_as_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    client = _client()
+    client.__aexit__.side_effect = KeyboardInterrupt
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+    monkeypatch.setattr(pyrogram, "idle", AsyncMock())
+
+    with capture_logs(), pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == 130
+
+
+def test_a_command_is_required() -> None:
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            [],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == 2
+
+
+def test_version_is_the_package_version(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit, match="0"):
+        cli.command(
+            ["--version"],
+            environment={},
+        )
+
+    assert capsys.readouterr().out == f"{version('telegram-reposter')}\n"
+
+
+def test_help_says_what_the_command_does(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # `argparse` wraps help at the terminal's width, and colours it on Python 3.14 when the terminal can.
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("PYTHON_COLORS", "0")
+
+    with pytest.raises(SystemExit):
+        cli.command(
+            ["--help"],
+            environment={},
+        )
+
+    assert capsys.readouterr().out == snapshot("""\
+usage: telegram-reposter [-h] [--version] COMMAND ...
+
+Forward new Telegram posts into other chats from your own account.
+
+positional arguments:
+  COMMAND
+    run       forward each new post of the config's routes until stopped
+
+options:
+  -h, --help  show this help message and exit
+  --version   show program's version number and exit
+
+Set TELEGRAM_API_ID and TELEGRAM_API_HASH to your app's api_id and api_hash,
+from https://my.telegram.org/apps.
+""")
+
+
+def test_run_help_names_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("PYTHON_COLORS", "0")
+
+    with pytest.raises(SystemExit):
+        cli.command(
+            ["run", "--help"],
+            environment={},
+        )
+
+    assert capsys.readouterr().out == snapshot("""\
+usage: telegram-reposter run [-h] config
+
+positional arguments:
+  config      the YAML config; the account's session file is kept beside it
+
+options:
+  -h, --help  show this help message and exit
+
+Set TELEGRAM_API_ID and TELEGRAM_API_HASH to your app's api_id and api_hash,
+from https://my.telegram.org/apps.
+""")
+
+
+def test_a_config_error_is_one_line_per_problem(tmp_path: Path) -> None:
+    config: Path = tmp_path / "config.yaml"
+    config.write_text(
+        "session: main\nroutes:\n  - {name: '', sources: {chats: [-1001]}, targets: [0]}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(config)],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        f"telegram-reposter: {config}: route 1: name: String should have at least 1 character\n"
+        f"telegram-reposter: {config}: route 1: targets.1: 0 is not a chat id"
+    )

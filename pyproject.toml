@@ -38,6 +38,9 @@ dependencies = [
     "structlog>=26.1.0",
 ]
 
+[project.scripts]
+telegram-reposter = "telegram_reposter.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/Danipulok/telegram-reposter"
 Repository = "https://github.com/Danipulok/telegram-reposter"
