@@ -1,3 +1,84 @@
 # telegram-reposter
 
 Forward new Telegram posts into other chats from your own account.
+
+You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself.
+
+## What it does not do yet
+
+- Posts made while it is stopped are not sent later. It forwards from the moment it logs `_run.ready`.
+- Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
+- An album arrives as separate messages, one per photo.
+- It only forwards, so each post keeps its "Forwarded from" header.
+- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`, or a target group's slow mode), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
+
+## Install
+
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
+
+```sh
+uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Danipulok/telegram-reposter
+```
+
+## Set up
+
+1. Register an app at https://my.telegram.org/apps and note its `api_id` and `api_hash`.
+2. Put them in the environment; every start needs them, not only the first. If Telegram answers `The api_id/api_hash combination is invalid`, copy the two values again and start again:
+
+   ```sh
+   export TELEGRAM_API_ID='your api_id'
+   export TELEGRAM_API_HASH='your api_hash'
+   ```
+
+3. Copy [`config.example.yaml`](config.example.yaml) to a folder of its own and edit it:
+
+   ```sh
+   mkdir -p ~/reposter
+   curl -o ~/reposter/config.yaml https://raw.githubusercontent.com/Danipulok/telegram-reposter/main/config.example.yaml
+   ```
+
+   - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config, readable only by you on Linux and macOS. Keep that file private: it is your logged-in account.
+   - `routes`: each route has a `name`, `sources` and `targets`. The `name` is your label for the route, shown in the logs; each route needs its own.
+   - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
+   - `targets`: chat ids every new post goes to.
+
+   Put a name in quotes unless it is plain words (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as a number, a yes or no, or nothing otherwise.
+
+   A chat is never both read and sent to: a chat that is a target of any route cannot be in `sources.chats`, and a folder chat that is a target is skipped. Two routes reading one chat and sharing a target send it the post once. The copy Telegram makes of a channel post in the channel's discussion group is not sent: read the channel itself for its posts.
+
+   A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`.
+
+   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `_repost.error`.
+
+## Run
+
+```sh
+telegram-reposter run ~/reposter/config.yaml
+```
+
+The first start prints the banner of `kurigram`, the Telegram library it uses, then asks for your phone number (`Enter phone number or bot token:`; type it as `+` and the country code, never a bot token, then `y` to confirm it), the login code Telegram sends you, an email and the code sent to it if Telegram asks for one, and your two-step verification password if you set one, so run it once in a terminal; Ctrl+C at one of these prompts takes effect after Enter. Later starts reuse the session file and need no terminal.
+
+It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: nothing stops a second one on the same file, and the two would share one login.
+
+It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
+
+- `_run.ready`: it started, with the number of chats each route reads.
+- `_repost.send`: a post went to a target.
+- `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out); the other targets still get it. This one also prints the traceback.
+- `CommittingStorage._committed.error`: the session file could not be written, on a full disk for one. Forwarding goes on, since it needs nothing new from the file; free the disk so the next write lands.
+- `on_message.upgrade`: Telegram moved a group a route reads into a new supergroup, with a new id. Nothing more is sent from it until you put the new id in the config and restart.
+
+## Develop
+
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`just`](https://just.systems/man/en/packages.html).
+
+```sh
+just install
+just ci
+```
+
+## License
+
+Copyright (c) 2026-present Danipulok.
+
+`telegram-reposter` is licensed under the [GNU Affero General Public License, version 3 or later](LICENSE). You can use, change and share it. If you give a copy to others, changed or not, or let others use a changed copy over a network, you must share its source under the same license.

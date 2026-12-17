@@ -79,6 +79,7 @@ include = [
     "/src",
     "/tests",
     "/ruff-base.toml",
+    "/config.example.yaml",
 ]
 
 [tool.uv]

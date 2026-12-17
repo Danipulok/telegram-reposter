@@ -1,0 +1,16 @@
+# Every key is explained in `README.md`.
+session: main
+
+routes:
+
+  # Each new post of these two chats goes to both targets.
+  - name: news
+    sources:
+      chats: [-1001234567890, -1001234567891]
+    targets: [-1009876543210, -1009876543211]
+
+  # Each chat in the account's chat folder "Art" is read.
+  - name: art
+    sources:
+      folders: [Art]
+    targets: [-1009876543212]

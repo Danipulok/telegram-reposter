@@ -1,10 +1,13 @@
 import re
 from pathlib import Path
+from typing import Final
 
 import pytest
 from inline_snapshot import snapshot
 
 from telegram_reposter.config import ConfigError, load_config
+
+_EXAMPLE: Final[Path] = Path(__file__).resolve().parents[1] / "config.example.yaml"
 
 
 def _write(
@@ -261,6 +264,24 @@ def test_a_config_not_in_utf8_is_refused(tmp_path: Path) -> None:
         load_config(path)
 
     assert str(raised.value) == f"{path}: not UTF-8 text"
+
+
+def test_the_example_config_loads() -> None:
+    config = load_config(_EXAMPLE)
+
+    assert config.model_dump(mode="json") == snapshot(
+        {
+            "session": "main",
+            "routes": [
+                {
+                    "name": "news",
+                    "sources": {"chats": [-1001234567891, -1001234567890], "folders": []},
+                    "targets": [-1009876543210, -1009876543211],
+                },
+                {"name": "art", "sources": {"chats": [], "folders": ["Art"]}, "targets": [-1009876543212]},
+            ],
+        }
+    )
 
 
 def test_a_name_yaml_reads_as_a_date_is_kept_as_written(tmp_path: Path) -> None:
