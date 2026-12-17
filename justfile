@@ -1,0 +1,64 @@
+set shell := ["bash", "-uc"]
+
+export UV_NO_SYNC := if env("CI", "") != "" { "true" } else { "false" }
+export UV_LOCKED := if env("CI", "") != "" { "true" } else { "false" }
+
+code_dirs := "src tests"
+
+[doc("Show the recipes")]
+default:
+    @just --list
+
+[group("setup")]
+[doc("Install the default groups")]
+install:
+    uv sync
+
+[group("setup")]
+[doc("Install only what the lint job needs")]
+install-lint:
+    uv sync --only-group lint
+
+[group("setup")]
+[doc("Install what the typecheck job needs: the project and the test tree's imports")]
+install-typecheck:
+    uv sync --no-default-groups --group typecheck --group tests
+
+[group("setup")]
+[doc("Install only what the test job needs")]
+install-tests:
+    uv sync --no-default-groups --group tests
+
+[group("setup")]
+[doc("Re-lock dependencies")]
+lock:
+    UV_LOCKED=false uv lock
+
+# `codespell` reads tracked files only, so an untracked local file cannot fail the gate; `uv.lock` holds hashes.
+[group("check")]
+[doc("Check the formatting, lint and the spelling")]
+lint:
+    uv run ruff format --check .
+    uv run ruff check .
+    git ls-files -z -- ':!uv.lock' | xargs -0 uv run codespell
+
+[group("check")]
+[doc("Auto-fix lint findings, then reformat")]
+format:
+    uv run ruff check --fix-only .
+    uv run ruff format .
+
+[group("check")]
+[doc("Type-check every code directory")]
+typecheck:
+    uv run mypy {{ code_dirs }}
+
+[group("check")]
+[doc("Run everything CI runs")]
+ci: lint typecheck test
+
+[group("test")]
+[doc("Run the test suite, for example: `just test -k folders`")]
+[positional-arguments]
+test *args:
+    uv run pytest "$@"

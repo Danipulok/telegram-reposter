@@ -1,0 +1,5 @@
+# Telegram session files `kurigram` writes, with their SQLite write-ahead log and shared memory.
+*.session*
+
+# Python bytecode.
+__pycache__/

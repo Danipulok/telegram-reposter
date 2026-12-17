@@ -1,0 +1,36 @@
+# Weekly grouped updates. Every `cooldown.default-days` mirrors `tool.uv.exclude-newer` in
+#  `pyproject.toml`, keep in sync: Dependabot ignores that setting, and `uv` refuses to lock a
+#  release inside the window, so a shorter cooldown opens pull requests that cannot lock.
+#  https://docs.astral.sh/uv/guides/integration/dependabot/
+version: 2
+
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+
+    cooldown:
+      default-days: 7
+
+    groups:
+      python:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    # `/` reads `.github/workflows/` and a root `action.yml` only, never a composite action below it.
+    #  https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference#directories-or-directory--
+    directories:
+      - /
+      - /.github/actions/setup-just
+
+    schedule:
+      interval: weekly
+
+    cooldown:
+      default-days: 7
+
+    groups:
+      actions:
+        patterns: ["*"]

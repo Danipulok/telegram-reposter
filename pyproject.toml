@@ -1,0 +1,130 @@
+[project]
+name = "telegram-reposter"
+dynamic = ["version"]
+description = "Forward new Telegram posts into other chats from your own account"
+authors = [
+    {name = "Danipulok", email = "danipulok@gmail.com"},
+]
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.14"
+keywords = [
+    "telegram",
+    "reposter",
+    "mtproto",
+    "userbot",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Framework :: AsyncIO",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Communications :: Chat",
+]
+dependencies = [
+    # Exact: any `kurigram` release, a patch one too, may change what it returns.
+    "kurigram==2.2.28",
+    "pydantic>=2.14.2",
+    # `kurigram` falls back to pure Python AES without it, and it ships no `cp315` wheel or sdist:
+    #  https://pypi.org/project/pytgcrypto/1.2.12/
+    "pytgcrypto>=1.2.12; python_full_version < '3.15'",
+    "pyyaml>=6.0.3",
+    "structlog>=26.1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Danipulok/telegram-reposter"
+Repository = "https://github.com/Danipulok/telegram-reposter"
+Issues = "https://github.com/Danipulok/telegram-reposter/issues"
+
+[dependency-groups]
+dev = [
+    { include-group = "lint" },
+    { include-group = "typecheck" },
+    { include-group = "tests" },
+]
+lint = [
+    "codespell>=2.4.3",
+    "ruff>=0.17.4",
+]
+typecheck = [
+    "mypy>=2.4.1",
+    "types-pyyaml>=6.0.12.20261103",
+]
+tests = [
+    "inline-snapshot>=0.36.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.4.1",
+]
+
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"
+
+# Only what builds and tests the package: hatch reads `.gitignore`, not the local excludes.
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/ruff-base.toml",
+]
+
+[tool.uv]
+# A release must be a week old before it is locked, so a hijacked upload is usually yanked first.
+#  Mirrored as `cooldown.default-days` in `.github/dependabot.yml`, keep in sync.
+#  https://docs.astral.sh/uv/concepts/resolution/#dependency-cooldowns
+exclude-newer = "7 days"
+
+[tool.ruff]
+extend = "ruff-base.toml"
+line-length = 120
+
+[tool.ruff.lint]
+extend-select = ["ALL"]
+ignore = [
+    "CPY001",   # Missing copyright notice at top of file
+    "D",        # Docstring rules: docstrings are written on public API only
+
+    # Ignored in `ruff-base.toml` too, but `ALL` selected here turns them back on.
+    "TRY003",
+    "FIX002",
+
+    # Conflict with `ruff format`: https://docs.astral.sh/ruff/formatter/#conflicting-lint-rules
+    "COM812",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101",     # `assert` is pytest's mechanism
+    "PLR2004",  # Expected values are inline literals
+    "PLR0917",  # pytest passes fixtures and parametrize arguments by keyword
+    "TC001",    # `TYPE_CHECKING` blocks in tests buy nothing at runtime
+    "TC003",
+]
+
+[tool.mypy]
+strict = true
+python_version = "3.14"
+warn_unreachable = true
+pretty = true
+
+# `pyrogram.raw` packages import every TL class with no `__all__`, so strict
+#  mypy hides them all: `Module "pyrogram.raw.types" does not explicitly export attribute "PageBlockTable"`.
+[[tool.mypy.overrides]]
+module = ["pyrogram.raw.base.*", "pyrogram.raw.functions.*", "pyrogram.raw.types.*"]
+implicit_reexport = true
+
+[tool.pytest]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = ["--strict-markers"]

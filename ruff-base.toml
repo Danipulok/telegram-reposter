@@ -1,0 +1,43 @@
+# A copy of lint rules shared with the author's other projects, kept in step by hand.
+#  `target-version` is left out so `requires-python` decides it.
+
+[lint]
+preview = true
+explicit-preview-rules = true
+extend-select = ["PLW1514"]
+ignore = ["TRY003", "FIX002"]
+
+[lint.pylint]
+max-positional-args = 1
+
+[lint.flake8-type-checking]
+runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+runtime-evaluated-decorators = ["pydantic.validate_call"]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[lint.flake8-tidy-imports.banned-api]
+"uuid.uuid1" = { msg = "Use `uuid.uuid7()`: `uuid1` leaks the MAC address." }
+"uuid.uuid4" = { msg = "Use `uuid.uuid7()`: `uuid4` is random and fragments B-tree indexes." }
+"collections.abc.Callable" = { msg = "Define a `Protocol` with `__call__`: `Callable` loses parameter names." }
+"typing.Callable" = { msg = "Define a `Protocol` with `__call__`: `Callable` loses parameter names." }
+"typing.TypeVar" = { msg = "Use PEP 695 syntax: `def f[T](...)`, `class C[T]`." }
+"typing.Generic" = { msg = "Use PEP 695 syntax: `class C[T]`." }
+"typing.TypeAlias" = { msg = "Use the `type` statement." }
+"pathlib.PurePath" = { msg = "Use `pathlib.Path`." }
+"pathlib.PurePosixPath" = { msg = "Use `pathlib.Path`." }
+"pathlib.PureWindowsPath" = { msg = "Use `pathlib.Path`; a Windows path parsed on Linux takes a `noqa` with the reason." }
+"typing.NamedTuple" = { msg = "Use `@dataclass(frozen=True)`: a `NamedTuple` unpacks and indexes, so callers come to depend on the field order." }
+"collections.namedtuple" = { msg = "Use `@dataclass(frozen=True)`: a `namedtuple` unpacks and indexes, so callers come to depend on the field order." }
+"contextlib.suppress" = { msg = "Catch with `try`/`except` and log the error: a suppressed error leaves no log line." }
+"os.getenv" = { msg = "Read required settings through the config model, or `os.environ[\"NAME\"]`: `os.getenv` exists to supply a fallback." }
+"os.environ.get" = { msg = "Read required settings through the config model, or `os.environ[\"NAME\"]`: a default that is wrong in production fails silently." }
+# This project only, kept across a sync: a table in `pyproject.toml` would replace this one whole.
+"os.environ" = { msg = "Take the environment mapping `cli.main` reads once at start: a read elsewhere fails mid-run instead of before any login." }
+
+[lint.flake8-import-conventions]
+banned-from = ["datetime"]
+
+[lint.flake8-import-conventions.aliases]
+datetime = "dt"
