@@ -52,6 +52,10 @@ async def _update_state(storage: CommittingStorage, /) -> None:
     await storage.set_update_state(_STATE)
 
 
+async def _saved(storage: CommittingStorage, /) -> None:
+    await storage.save()
+
+
 async def _update_state_deleted(storage: CommittingStorage, /) -> None:
     await storage.set_update_state(_STATE)
     await storage.delete_update_state(_PEER_ID)
@@ -129,9 +133,18 @@ async def test_only_the_owner_can_read_the_session_files(tmp_path: Path) -> None
         os.umask(umask)
 
 
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(_peers, id="peers"),
+        pytest.param(_saved, id="save"),
+    ],
+)
 async def test_a_failed_write_is_logged_and_the_next_one_lands(
     storage: CommittingStorage,
     tmp_path: Path,
+    *,
+    write: Write,
 ) -> None:
     # Another connection holding the write lock fails the write, as a full disk does, once `kurigram`'s 1 s wait ends.
     writer = sqlite3.connect(tmp_path / "account.session", timeout=0)
@@ -139,7 +152,7 @@ async def test_a_failed_write_is_logged_and_the_next_one_lands(
 
     try:
         with capture_logs() as logs:
-            await _peers(storage)
+            await write(storage)
     finally:
         writer.close()
 

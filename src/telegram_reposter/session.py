@@ -92,3 +92,11 @@ class CommittingStorage(SQLiteStorage):
         with self._committed():
             # `kurigram` leaves this one unannotated.
             await super().delete_update_state(state_id)  # type: ignore[no-untyped-call]
+
+    # `kurigram` saves at stop before it sends the posts already received, so a failed save would drop them.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L53-L54
+    @override
+    async def save(self) -> None:
+        with self._committed():
+            # `kurigram` leaves `save` unannotated.
+            await super().save()  # type: ignore[no-untyped-call]
