@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-import functools
 import importlib.util
 import logging
 import os
@@ -14,15 +13,14 @@ from typing import TYPE_CHECKING, Final
 
 import pyrogram
 import structlog
+from pyrogram import raw
 from pyrogram.errors import (
     AuthKeyDuplicated,
     AuthKeyInvalid,
     AuthKeyUnregistered,
-    BadMsgNotification,
     SessionExpired,
     SessionRevoked,
 )
-from pyrogram.session.session import AuthKeyNotFound
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
@@ -33,7 +31,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from pyrogram.errors.rpc_error import RPCError
-    from pyrogram.session import Session
 
     from telegram_reposter.config import Route
 
@@ -70,6 +67,10 @@ _TIME_FORMAT: Final[str] = "%Y-%m-%d %H:%M:%S %Z"
 _INTERRUPTED: Final[int] = 130
 
 _LOG_IN_AGAIN: Final[str] = "delete this file and run it once in a terminal to log in again"
+
+_CHECK_EVERY: Final[float] = 300
+_FAILED_CHECKS: Final[int] = 3
+_NOT_ANSWERING: Final[str] = f"Telegram did not answer {_FAILED_CHECKS} checks in a row; start it again"
 
 _ENVIRONMENT_HELP: Final[str] = (
     f"Set {_API_ID_VARIABLE} and {_API_HASH_VARIABLE} to your app's api_id and api_hash, from https://my.telegram.org/apps."
@@ -203,8 +204,8 @@ def command(
         )
     except ConfigError as er:
         sys.exit("\n".join(f"telegram-reposter: {line}" for line in str(er).splitlines()))
-    # A refusal or a lost connection at start, a reconnect refused for good, or a `LOGIN_ERRORS` error while running;
-    #  each forward catches the rest.
+    # A refusal or a lost connection at start, Telegram not answering the run's checks, or a `LOGIN_ERRORS` error while
+    #  running; each forward catches the rest.
     except REQUEST_ERRORS as er:
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
@@ -238,9 +239,6 @@ async def _start(
     except _LOGIN_ENDED as er:
         msg = f"{session_file}: Telegram ended this login ({er.ID}); {_LOG_IN_AGAIN}"
         raise ConfigError(msg) from er
-    except AuthKeyNotFound as er:
-        msg = f"{session_file}: Telegram no longer knows this login (transport error -404); {_LOG_IN_AGAIN}"
-        raise ConfigError(msg) from er
     except sqlite3.Error as er:
         msg = f"{session_file}: {er}{_session_hint(er)}"
         raise ConfigError(msg) from er
@@ -251,28 +249,16 @@ async def _run(
     *,
     routes: Sequence[Route],
 ) -> None:
-    """Forward the posts `routes` read until Ctrl+C, an ended login, a lost login key or a refused reconnect."""
+    """Forward the posts `routes` read until Ctrl+C, an ended login, or Telegram no longer answering."""
     stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
     try:
         async with client:
-            client.updates_watchdog_task.add_done_callback(
-                functools.partial(
-                    _watchdog_ended,
-                    client=client,
-                    stopped=stopped,
-                )
-            )
-            # `kurigram` types the session as optional, while a started client always has one.
-            #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/connect.py#L53
-            _end_on_failed_restart(
-                client.session,  # type: ignore[arg-type]
-                stopped=stopped,
-            )
-            _end_on_lost_key(
-                client.session,  # type: ignore[arg-type]
-                stopped=stopped,
-            )
+            # `kurigram`'s own check after a quiet spell ends on its first failed request, and its stop raises that
+            #  error again; `_check_telegram` asks the same and stops the run instead.
+            #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L533-L549
+            #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L66-L74
+            client.updates_watchdog_task.cancel()
 
             resolved_routes = await resolve_routes(client, routes=routes)
             add_reposting(
@@ -287,97 +273,59 @@ async def _run(
             )
             # `kurigram` leaves `idle` unannotated.
             idle = asyncio.ensure_future(pyrogram.idle())  # type: ignore[no-untyped-call]
+            check = asyncio.create_task(
+                _check_telegram(
+                    client,
+                    stopped=stopped,
+                )
+            )
+
             await asyncio.wait({idle, stopped}, return_when=asyncio.FIRST_COMPLETED)
+
+            check.cancel()
+            await asyncio.wait({check})
+            if not check.cancelled():
+                check.result()
+
             if not idle.done():
                 idle.cancel()
                 await idle
     # The error the run stopped on is the cause, while a request that fails after it, such as one waiting for a
     #  session that never starts again, says only that it timed out. Also set by a post the stop still sends,
-    #  or a reconnect failing for good, after Ctrl+C.
+    #  after Ctrl+C.
     finally:
         if stopped.done():
             stopped.result()
 
 
-def _watchdog_ended(
-    watchdog: asyncio.Task[None],
-    *,
+async def _check_telegram(
     client: pyrogram.Client,
-    stopped: asyncio.Future[None],
-) -> None:
-    """Hand a `LOGIN_ERRORS` error that ended `client`'s update watchdog to `stopped`, and log any other."""
-    if watchdog.cancelled() or (error := watchdog.exception()) is None:
-        return
-
-    # After a quiet spell the watchdog checks in with Telegram (`updates.getState`), and ends on its first failed
-    #  request; the stop awaits it again and would raise that error then, so it is dropped here.
-    #  `kurigram` types the task as never `None`, while its own stop sets and checks `None`.
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L533-L549
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L66-L74
-    client.updates_watchdog_task = None  # type: ignore[assignment]
-    if isinstance(error, LOGIN_ERRORS):
-        end_run(stopped, error=error)
-    else:
-        _logger.error("_watchdog_ended.error", error=error)
-
-
-def _end_on_failed_restart(
-    session: Session,
     *,
     stopped: asyncio.Future[None],
 ) -> None:
-    """Have `session` set the error that stops its reconnect for good on `stopped`, saying what to do."""
-    kurigram_restart = session.restart
+    """Ask Telegram for the update state every `_CHECK_EVERY` seconds, and stop the run once it stops answering."""
+    failed: int = 0
+    while True:
+        await asyncio.sleep(_CHECK_EVERY)
 
-    # `kurigram` reconnects in a task nobody awaits, and a start that fails on an ended login or on a message
-    #  Telegram cannot take and that cannot be sent again stops the session for good before raising there; any
-    #  other request error schedules one more reconnect. The run then stayed up forwarding nothing, with only asyncio's
-    #  "Task exception was never retrieved".
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L284-L300
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L384-L400
-    async def restart() -> None:
         try:
-            # `kurigram` leaves `restart` unannotated.
-            await kurigram_restart()  # type: ignore[no-untyped-call]
-        # An ended login or a banned account says what to do already.
+            await client.invoke(raw.functions.updates.GetState())
         except LOGIN_ERRORS as er:
             end_run(stopped, error=er)
-        except BadMsgNotification as er:
-            end_run(stopped, error=ConnectionError(f"Telegram refused to reconnect ({er}); start it again"))
+            return
+        except REQUEST_ERRORS as er:
+            failed += 1
+            _logger.warning(
+                "_check_telegram.error",
+                failed=failed,
+                error=er,
+            )
 
-    # The session calls `restart` through itself, so the one on the session is what runs.
-    session.restart = restart  # type: ignore[method-assign]
-
-
-def _end_on_lost_key(
-    session: Session,
-    *,
-    stopped: asyncio.Future[None],
-) -> None:
-    """Have `session` set the `AuthKeyNotFound` that ends its reading of Telegram's answers on `stopped`."""
-    kurigram_recv_worker = session.recv_worker
-
-    # Telegram answers a login whose key it no longer has with transport error -404, on which `kurigram`'s reader
-    #  ends in a task nobody awaits. The run then stayed up forwarding nothing: every request timed out, and each
-    #  reconnect met the same answer. Telethon stops for good on it.
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L613-L627
-    #  https://github.com/LonamiWebs/Telethon/blob/dab6bc4d4fc0c7815f6f19c6f643d9f75d2d930c/telethon/network/mtprotosender.py#L549-L551
-    async def recv_worker() -> None:
-        try:
-            # `kurigram` leaves `recv_worker` unannotated.
-            await kurigram_recv_worker()  # type: ignore[no-untyped-call]
-        except AuthKeyNotFound as er:
-            end_run(stopped, error=er)
-
-    def reader_ended(reader: asyncio.Task[None]) -> None:
-        if not reader.cancelled() and isinstance(error := reader.exception(), AuthKeyNotFound):
-            end_run(stopped, error=error)
-
-    # The reader running now started with the session, before this, so it is `kurigram`'s own; each reconnect
-    #  starts the one on the session. `kurigram` types the reader as optional, while a started session has one.
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L240
-    session.recv_task.add_done_callback(reader_ended)  # type: ignore[union-attr]
-    session.recv_worker = recv_worker  # type: ignore[method-assign]
+            if failed == _FAILED_CHECKS:
+                end_run(stopped, error=ConnectionError(_NOT_ANSWERING))
+                return
+        else:
+            failed = 0
 
 
 def _session_hint(error: sqlite3.Error) -> str:

@@ -89,7 +89,7 @@ def add_reposting(
 ) -> None:
     """Forward each new post of the chats `routes` read to their targets, from the next update on.
 
-    The first `LOGIN_ERRORS` error of an update, a parse or a forward is set on `stopped`, and nothing more is sent
+    The first `LOGIN_ERRORS` error of a parse or a forward is set on `stopped`, and nothing more is sent
     once `stopped` is done.
     """
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
@@ -98,10 +98,6 @@ def add_reposting(
     _parse_only_read(
         client,
         read=read,
-        stopped=stopped,
-    )
-    _log_failed_updates(
-        client,
         stopped=stopped,
     )
 
@@ -204,34 +200,6 @@ def _parse_only_read(
 
     for update_type in Dispatcher.NEW_MESSAGE_UPDATES:
         parsers[update_type] = parse_read_message
-
-
-def _log_failed_updates(
-    client: pyrogram.Client,
-    *,
-    stopped: asyncio.Future[None],
-) -> None:
-    """Have `client` log a batch of updates it fails to take, and set a `LOGIN_ERRORS` error on `stopped`."""
-    kurigram_handle_updates = client.handle_updates
-
-    # Before it hands updates over, `kurigram` asks Telegram for a private chat's or basic group's new message, and
-    #  for the senders of a channel or supergroup message it does not know, whether a route reads that chat or not;
-    #  it goes on past a timeout or a few refusals of the second request. Any other error ended the batch with only
-    #  asyncio's "Task exception was never retrieved", so its posts were lost with no line of ours.
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L956-L989
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1004-L1026
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L526
-    async def handle_updates(updates: raw.base.Updates) -> None:
-        try:
-            # `kurigram` leaves `handle_updates` unannotated.
-            await kurigram_handle_updates(updates)  # type: ignore[no-untyped-call]
-        except LOGIN_ERRORS as er:
-            end_run(stopped, error=er)
-        except REQUEST_ERRORS:
-            _logger.exception("handle_updates.error")
-
-    # The session calls `handle_updates` through the client, so the one on the client is what runs.
-    client.handle_updates = handle_updates  # type: ignore[method-assign]
 
 
 def end_run(

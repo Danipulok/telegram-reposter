@@ -28,8 +28,6 @@ from pyrogram.errors import (
     UserDeactivatedBan,
 )
 from pyrogram.handlers import MessageHandler
-from pyrogram.session import Session
-from pyrogram.session.session import AuthKeyNotFound
 from structlog.testing import capture_logs
 
 from telegram_reposter import cli, sources
@@ -117,35 +115,7 @@ def _client() -> MagicMock:
     client.dispatcher = MagicMock(spec=Dispatcher)
     client.dispatcher.update_parsers = dict.fromkeys(Dispatcher.NEW_MESSAGE_UPDATES, AsyncMock())
     client.updates_watchdog_task = MagicMock(spec=asyncio.Task)
-
-    # `Client` sets its session once connected, so the spec has none.
-    client.session = MagicMock(spec=Session)
-    # `Session` sets its reader once started, so the spec has none.
-    client.session.recv_task = MagicMock(spec=asyncio.Task)
     return client
-
-
-def _fail_the_watchdog(
-    client: MagicMock,
-    *,
-    error: Exception,
-) -> list[asyncio.Task[None] | None]:
-    """Have `client`'s update watchdog end on `error` once started; the list gets its task at the stop."""
-    at_the_stop: list[asyncio.Task[None] | None] = []
-
-    async def fail() -> None:
-        raise error
-
-    async def start() -> MagicMock:
-        client.updates_watchdog_task = asyncio.create_task(fail())
-        return client
-
-    async def stop(*_: Exception | None) -> None:
-        at_the_stop.append(client.updates_watchdog_task)
-
-    client.__aenter__.side_effect = start
-    client.__aexit__.side_effect = stop
-    return at_the_stop
 
 
 def _use_client(
@@ -310,45 +280,45 @@ def test_a_login_lost_while_running_stops_with_one_line(
 
 
 @pytest.mark.parametrize(
-    ("error", "message"),
+    ("answers", "message"),
     [
         pytest.param(
-            AuthKeyUnregistered(),
+            [AuthKeyUnregistered()],
             "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
             " delete this file and run it once in a terminal to log in again",
             id="login-ended",
         ),
         pytest.param(
-            AuthKeyDuplicated(),
-            "{session}: Telegram ended this login (AUTH_KEY_DUPLICATED);"
-            " delete this file and run it once in a terminal to log in again",
-            id="login-used-twice",
-        ),
-        pytest.param(
-            UserDeactivatedBan(),
-            "Telegram says: [401 USER_DEACTIVATED_BAN] - The current user has been deleted/deactivated"
-            " by Telegram's antispam system.",
-            id="account-banned",
+            [
+                TimeoutError(),
+                OSError(),
+                None,
+                TimeoutError(),
+                ConnectionError(),
+                # `kurigram` leaves `BadMsgNotification` unannotated.
+                BadMsgNotification(64),  # type: ignore[no-untyped-call]
+            ],
+            "Telegram did not answer 3 checks in a row; start it again",
+            id="three-failed-checks-in-a-row",
         ),
     ],
 )
-def test_a_login_the_watchdog_finds_ended_stops_with_one_line(
+def test_a_check_telegram_fails_stops_the_run_with_one_line(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,
-    error: RPCError,
+    answers: list[Exception | None],
     message: str,
 ) -> None:
     client = _client()
-    at_the_stop = _fail_the_watchdog(
-        client,
-        error=error,
-    )
+    client.invoke.side_effect = answers
     _use_client(
         monkeypatch,
         client=client,
     )
+
     monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+    monkeypatch.setattr(cli, "_CHECK_EVERY", 0)
 
     # `pyrogram.idle` returns once cancelled; a run left waiting ends on the timeout instead.
     cancelled: list[bool] = []
@@ -370,309 +340,8 @@ def test_a_login_the_watchdog_finds_ended_stops_with_one_line(
 
     assert raised.value.code == "telegram-reposter: " + message.format(session=tmp_path / "account.session")
     assert cancelled == [True]
-    assert at_the_stop == [None]
-
-
-@pytest.mark.parametrize(
-    ("error", "message"),
-    [
-        pytest.param(
-            AuthKeyUnregistered(),
-            "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
-            " delete this file and run it once in a terminal to log in again",
-            id="login-ended",
-        ),
-        pytest.param(
-            AuthKeyDuplicated(),
-            "{session}: Telegram ended this login (AUTH_KEY_DUPLICATED);"
-            " delete this file and run it once in a terminal to log in again",
-            id="login-used-twice",
-        ),
-        pytest.param(
-            # `kurigram` leaves `BadMsgNotification` unannotated.
-            BadMsgNotification(64),  # type: ignore[no-untyped-call]
-            "Telegram refused to reconnect ([64] Invalid container.); start it again",
-            id="refused",
-        ),
-    ],
-)
-def test_a_reconnect_that_fails_for_good_stops_with_one_line(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    *,
-    error: Exception,
-    message: str,
-) -> None:
-    client = _client()
-    client.session.restart.side_effect = error
-    _use_client(
-        monkeypatch,
-        client=client,
-    )
-    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
-
-    # The session reconnects in a task nobody awaits, as `kurigram` does, while the run idles; `pyrogram.idle`
-    #  returns once cancelled, and a run left waiting ends on the timeout instead.
-    reconnects: list[asyncio.Task[None]] = []
-    cancelled: list[bool] = []
-
-    async def reconnect_then_idle() -> None:
-        reconnects.append(asyncio.create_task(client.session.restart()))
-
-        try:
-            async with asyncio.timeout(5):
-                await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            cancelled.append(True)
-
-    monkeypatch.setattr(pyrogram, "idle", reconnect_then_idle)
-
-    with capture_logs(), pytest.raises(SystemExit) as raised:
-        cli.command(
-            ["run", str(_write_config(tmp_path))],
-            environment=_ENVIRONMENT,
-        )
-
-    assert raised.value.code == "telegram-reposter: " + message.format(session=tmp_path / "account.session")
-    assert cancelled == [True]
-    # The error went to the run, not to asyncio's "Task exception was never retrieved".
-    assert reconnects[0].result() is None
-
-
-def _read_with(
-    client: MagicMock,
-    *,
-    errors: list[Exception | None],
-) -> list[asyncio.Task[None]]:
-    """Have `client`'s session start a reader as it starts, as `kurigram` does; the list gets every reader.
-
-    Each reader ends on the next of `errors`, or reads on for `None`.
-    """
-    readers: list[asyncio.Task[None]] = []
-
-    async def read() -> None:
-        if (error := errors.pop(0)) is not None:
-            raise error
-
-        await asyncio.Event().wait()
-
-    async def start() -> MagicMock:
-        client.session.recv_task = asyncio.create_task(client.session.recv_worker())
-        readers.append(client.session.recv_task)
-        return client
-
-    client.session.recv_worker = read
-    client.__aenter__.side_effect = start
-    return readers
-
-
-def _reconnect(
-    client: MagicMock,
-    *,
-    readers: list[asyncio.Task[None]],
-) -> None:
-    """Start the reader of a reconnect in a task nobody awaits, as `kurigram` does."""
-    readers.append(asyncio.create_task(client.session.recv_worker()))
-
-
-@pytest.mark.parametrize(
-    "errors",
-    [
-        pytest.param([AuthKeyNotFound(), None], id="reader-of-the-start"),
-        pytest.param([None, AuthKeyNotFound()], id="reader-of-a-reconnect"),
-    ],
-)
-def test_a_key_telegram_no_longer_knows_stops_with_the_session_file_line(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-    *,
-    errors: list[Exception | None],
-) -> None:
-    client = _client()
-    readers = _read_with(
-        client,
-        errors=errors,
-    )
-    _use_client(
-        monkeypatch,
-        client=client,
-    )
-    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
-
-    # `pyrogram.idle` returns once cancelled, and a run left waiting ends on the timeout instead.
-    cancelled: list[bool] = []
-
-    async def reconnect_then_idle() -> None:
-        _reconnect(
-            client,
-            readers=readers,
-        )
-
-        try:
-            async with asyncio.timeout(5):
-                await asyncio.Event().wait()
-        except asyncio.CancelledError:
-            cancelled.append(True)
-
-    monkeypatch.setattr(pyrogram, "idle", reconnect_then_idle)
-
-    with capture_logs(), pytest.raises(SystemExit) as raised:
-        cli.command(
-            ["run", str(_write_config(tmp_path))],
-            environment=_ENVIRONMENT,
-        )
-
-    assert raised.value.code == (
-        f"telegram-reposter: {tmp_path / 'account.session'}: Telegram no longer knows this login"
-        " (transport error -404); delete this file and run it once in a terminal to log in again"
-    )
-    assert cancelled == [True]
-    # A reader still running is cancelled as the loop closes, and its callback must not fail then.
-    assert [record.getMessage() for record in caplog.records if record.name == "asyncio"] == []
-
-
-def test_a_reader_that_ends_on_another_error_is_left_to_kurigram(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    client = _client()
-    readers = _read_with(
-        client,
-        errors=[RuntimeError(), RuntimeError()],
-    )
-    _use_client(
-        monkeypatch,
-        client=client,
-    )
-    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
-
-    async def idle_until_the_readers_end() -> None:
-        _reconnect(
-            client,
-            readers=readers,
-        )
-        await asyncio.wait(readers)
-        # A task's done callbacks run on the next turn of the loop.
-        await asyncio.sleep(0)
-
-    monkeypatch.setattr(pyrogram, "idle", idle_until_the_readers_end)
-
-    with capture_logs():
-        cli.command(
-            ["run", str(_write_config(tmp_path))],
-            environment=_ENVIRONMENT,
-        )
-
-    assert [type(reader.exception()) for reader in readers] == [RuntimeError, RuntimeError]
-
-
-def test_a_reconnect_that_fails_for_good_before_the_run_is_ready_stops_with_its_own_line(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    client = _client()
-    client.session.restart.side_effect = AuthKeyUnregistered()
-    _use_client(
-        monkeypatch,
-        client=client,
-    )
-    reconnects: list[asyncio.Task[None]] = []
-
-    # The reconnect fails while the folders are read, and the next request, waiting for a session that never starts
-    #  again, times out, as `kurigram` makes it.
-    async def reconnect_then_time_out(
-        _client: pyrogram.Client,
-        *,
-        names: Collection[str],
-    ) -> dict[str, frozenset[int]]:
-        reconnects.append(asyncio.create_task(client.session.restart()))
-        await asyncio.wait({reconnects[0]})
-        raise TimeoutError(names)
-
-    monkeypatch.setattr(sources, "read_folder_chats", reconnect_then_time_out)
-
-    with capture_logs(), pytest.raises(SystemExit) as raised:
-        cli.command(
-            ["run", str(_write_config(tmp_path))],
-            environment=_ENVIRONMENT,
-        )
-
-    assert raised.value.code == (
-        f"telegram-reposter: {tmp_path / 'account.session'}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
-        " delete this file and run it once in a terminal to log in again"
-    )
-    assert reconnects[0].result() is None
-
-
-def test_a_failed_watchdog_is_logged_and_the_stop_goes_on(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    client = _client()
-    error = TimeoutError()
-
-    at_the_stop = _fail_the_watchdog(
-        client,
-        error=error,
-    )
-    _use_client(
-        monkeypatch,
-        client=client,
-    )
-    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
-
-    async def idle_until_the_watchdog_ends() -> None:
-        await asyncio.wait({client.updates_watchdog_task})
-        # The task's done callbacks run on the next turn of the loop.
-        await asyncio.sleep(0)
-
-    monkeypatch.setattr(pyrogram, "idle", idle_until_the_watchdog_ends)
-
-    with capture_logs() as logs:
-        cli.command(
-            ["run", str(_write_config(tmp_path))],
-            environment=_ENVIRONMENT,
-        )
-
-    assert logs[1:] == [{"error": error, "event": "_watchdog_ended.error", "log_level": "error"}]
-    assert at_the_stop == [None]
-
-
-def test_a_watchdog_cancelled_at_the_stop_logs_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    client = _client()
-
-    async def start() -> MagicMock:
-        client.updates_watchdog_task = asyncio.create_task(asyncio.Event().wait())
-        return client
-
-    # As `kurigram`'s own stop does: cancel the watchdog and wait for it.
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L66-L74
-    async def stop(*_: Exception | None) -> None:
-        client.updates_watchdog_task.cancel()
-        await asyncio.wait({client.updates_watchdog_task})
-
-    client.__aenter__.side_effect = start
-    client.__aexit__.side_effect = stop
-
-    _use_client(
-        monkeypatch,
-        client=client,
-    )
-    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
-    monkeypatch.setattr(pyrogram, "idle", AsyncMock())
-
-    with capture_logs() as logs:
-        cli.command(
-            ["run", str(_write_config(tmp_path))],
-            environment=_ENVIRONMENT,
-        )
-
-    assert ([log["event"] for log in logs], caplog.records) == (["_run.ready"], [])
+    assert client.invoke.await_count == len(answers)
+    client.updates_watchdog_task.cancel.assert_called_once_with()
 
 
 def test_a_stopped_while_stopping_stops_with_one_line(
