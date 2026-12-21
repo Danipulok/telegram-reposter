@@ -14,7 +14,7 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 
 ## Install
 
-You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) 0.9.17 or newer: `uv self update` upgrades it if you used the installer script, otherwise upgrade it the way you installed it.
 
 ```sh
 uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Danipulok/telegram-reposter
@@ -70,7 +70,7 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 
 ## Develop
 
-You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`just`](https://just.systems/man/en/packages.html).
+You need `uv`, at the version [Install](#install) names, and [`just`](https://just.systems/man/en/packages.html).
 
 ```sh
 just install
