@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Final
 
 import pyrogram
 import structlog
-from pyrogram.errors import AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked, Unauthorized
+from pyrogram.errors import AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
@@ -22,6 +22,8 @@ from telegram_reposter.sources import resolve_routes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from pyrogram.errors import Unauthorized
 
 __all__ = [
     "command",
@@ -38,6 +40,16 @@ _API_HASH_VARIABLE: Final[str] = "TELEGRAM_API_HASH"
 #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1056-L1060
 _API_IDS: Final[range] = range(1, 2**31)
 
+# Telegram ended the login: logged out from another device, or expired. A new login fixes it, while a banned or
+#  deleted account, also `Unauthorized`, gets Telegram's own text.
+#  https://core.telegram.org/api/errors#401-unauthorized
+_LOGIN_ENDED: Final[tuple[type[Unauthorized], ...]] = (
+    AuthKeyInvalid,
+    AuthKeyUnregistered,
+    SessionExpired,
+    SessionRevoked,
+)
+
 _TIME_FORMAT: Final[str] = "%Y-%m-%d %H:%M:%S %Z"
 
 # The exit status of a process stopped by `SIGINT`, 128 + 2.
@@ -45,15 +57,6 @@ _INTERRUPTED: Final[int] = 130
 
 _ENVIRONMENT_HELP: Final[str] = (
     f"Set {_API_ID_VARIABLE} and {_API_HASH_VARIABLE} to your app's api_id and api_hash, from https://my.telegram.org/apps."
-)
-
-# Telegram ended the login: logged out from another device, or expired.
-#  https://core.telegram.org/api/errors#401-unauthorized
-_LOGIN_ENDED: Final[tuple[type[Unauthorized], ...]] = (
-    AuthKeyInvalid,
-    AuthKeyUnregistered,
-    SessionExpired,
-    SessionRevoked,
 )
 
 
@@ -184,7 +187,7 @@ def command(
         )
     except ConfigError as er:
         sys.exit("\n".join(f"telegram-reposter: {line}" for line in str(er).splitlines()))
-    # Only the start lets a refusal or a lost connection out: once running, each forward catches its own.
+    # A refusal or a lost connection at start, or an `Unauthorized` while running; each forward catches the rest.
     except REQUEST_ERRORS as er:
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
@@ -209,18 +212,31 @@ async def _run(
         workdir=config_path.parent,
     )
     session_file: Path = config_path.parent / f"{config.session}.session"
+    login_ended: asyncio.Future[Unauthorized] = asyncio.get_running_loop().create_future()
 
     try:
         async with client:
             routes = await resolve_routes(client, routes=config.routes)
-            add_reposting(client, routes=routes)
+            add_reposting(
+                client,
+                routes=routes,
+                login_ended=login_ended,
+            )
 
             _logger.info(
                 "_run.ready",
                 routes={resolved.route.name: len(resolved.chats) for resolved in routes},
             )
             # `kurigram` leaves `idle` unannotated.
-            await pyrogram.idle()  # type: ignore[no-untyped-call]
+            idle = asyncio.ensure_future(pyrogram.idle())  # type: ignore[no-untyped-call]
+            await asyncio.wait({idle, login_ended}, return_when=asyncio.FIRST_COMPLETED)
+            if login_ended.done():
+                idle.cancel()
+                await idle
+
+        # Also set by a post the stop still sends, after Ctrl+C.
+        if login_ended.done():
+            login_ended.result()
 
     except _LOGIN_ENDED as er:
         msg = f"{session_file}: Telegram ended this login ({er.ID}); delete it to log in again"

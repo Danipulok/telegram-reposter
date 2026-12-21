@@ -8,7 +8,7 @@ import sys
 from collections.abc import AsyncGenerator, Collection, Generator, Mapping
 from importlib.metadata import version
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType, SimpleNamespace, TracebackType
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +24,8 @@ from pyrogram.errors import (
     BadMsgNotification,
     SessionExpired,
     SessionRevoked,
+    Unauthorized,
+    UserDeactivatedBan,
 )
 from pyrogram.handlers import MessageHandler
 from structlog.testing import capture_logs
@@ -199,6 +201,114 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         chat_id=-1003,
         from_chat_id=-1002,
         message_ids=7,
+    )
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        pytest.param(
+            AuthKeyUnregistered(),
+            "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED); delete it to log in again",
+            id="login-ended",
+        ),
+        pytest.param(
+            UserDeactivatedBan(),
+            "Telegram says: [401 USER_DEACTIVATED_BAN] - The current user has been deleted/deactivated"
+            " by Telegram's antispam system.",
+            id="account-banned",
+        ),
+    ],
+)
+def test_a_login_lost_while_running_stops_with_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    error: Unauthorized,
+    message: str,
+) -> None:
+    client = _client()
+    client.forward_messages.side_effect = error
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    stopped = asyncio.Event()
+
+    async def idle_until_cancelled() -> None:
+        handler = client.add_handler.call_args.args[0]
+        post = pyrogram.types.Message(
+            id=7,
+            chat=pyrogram.types.Chat(
+                id=-1001,
+                type=pyrogram.enums.ChatType.CHANNEL,
+            ),
+        )
+        await handler.callback(client, post)
+        # `pyrogram.idle` returns once cancelled, as the first Ctrl+C does; the timeout fails a run left waiting.
+        try:
+            async with asyncio.timeout(5):
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.set()
+
+    monkeypatch.setattr(pyrogram, "idle", idle_until_cancelled)
+    stopped_before_the_client: list[bool] = []
+    client.__aexit__.side_effect = lambda *_: stopped_before_the_client.append(stopped.is_set())
+
+    with capture_logs(), pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == "telegram-reposter: " + message.format(session=tmp_path / "account.session")
+    assert stopped_before_the_client == [True]
+
+
+def test_a_login_ended_while_stopping_stops_with_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    client = _client()
+    client.forward_messages.side_effect = AuthKeyUnregistered()
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    # Ctrl+C ends `idle`, then the stopping client still hands over a post it had received.
+    async def send_a_received_post(
+        _exc_type: type[BaseException] | None,
+        _exc: BaseException | None,
+        _traceback: TracebackType | None,
+        /,
+    ) -> None:
+        handler = client.add_handler.call_args.args[0]
+        post = pyrogram.types.Message(
+            id=7,
+            chat=pyrogram.types.Chat(
+                id=-1001,
+                type=pyrogram.enums.ChatType.CHANNEL,
+            ),
+        )
+        await handler.callback(client, post)
+
+    client.__aexit__.side_effect = send_a_received_post
+    monkeypatch.setattr(pyrogram, "idle", AsyncMock())
+
+    with capture_logs(), pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        f"telegram-reposter: {tmp_path}/account.session: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
+        " delete it to log in again"
     )
 
 

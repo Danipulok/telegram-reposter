@@ -8,7 +8,15 @@ import pytest
 from inline_snapshot import snapshot
 from pyrogram import enums, raw, types
 from pyrogram.dispatcher import Dispatcher
-from pyrogram.errors import BadMsgNotification, ChatWriteForbidden, SlowmodeWait
+from pyrogram.errors import (
+    AuthKeyUnregistered,
+    BadMsgNotification,
+    ChatWriteForbidden,
+    SessionRevoked,
+    SlowmodeWait,
+    Unauthorized,
+    UserDeactivatedBan,
+)
 from pyrogram.handlers import MessageHandler
 from structlog.testing import capture_logs
 
@@ -86,10 +94,12 @@ def _handler(
     client: MagicMock,
     *,
     routes: list[ResolvedRoute],
+    login_ended: asyncio.Future[Unauthorized] | None = None,
 ) -> MessageHandler:
     add_reposting(
         client,
         routes=routes,
+        login_ended=asyncio.get_running_loop().create_future() if login_ended is None else login_ended,
     )
 
     handler = client.add_handler.call_args.args[0]
@@ -199,6 +209,28 @@ async def test_a_read_message_that_fails_to_parse_is_logged(client: MagicMock) -
             }
         ]
     )
+
+
+async def test_an_ended_login_while_parsing_is_handed_over(client: MagicMock) -> None:
+    client.dispatcher.update_parsers[raw.types.UpdateNewMessage].side_effect = AuthKeyUnregistered()
+    login_ended: asyncio.Future[Unauthorized] = asyncio.get_running_loop().create_future()
+    _handler(
+        client,
+        routes=[_READ_CHANNEL],
+        login_ended=login_ended,
+    )
+
+    with capture_logs() as logs:
+        result = await client.dispatcher.update_parsers[raw.types.UpdateNewMessage](
+            _new_message(raw.types.PeerChannel(channel_id=1)),
+            {},
+            {},
+        )
+
+    assert result == (None, type(None))
+    assert logs == []
+    with pytest.raises(AuthKeyUnregistered):
+        login_ended.result()
 
 
 async def test_an_error_outside_a_request_while_parsing_is_not_swallowed(client: MagicMock) -> None:
@@ -387,6 +419,37 @@ async def test_a_failing_target_is_logged_and_the_next_one_still_served(
             },
         ]
     )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(AuthKeyUnregistered, id="login-ended"),
+        pytest.param(SessionRevoked, id="session-revoked"),
+        pytest.param(UserDeactivatedBan, id="account-banned"),
+    ],
+)
+async def test_a_lost_login_stops_the_post_and_is_handed_over(
+    client: MagicMock,
+    *,
+    error: type[Unauthorized],
+) -> None:
+    login_ended: asyncio.Future[Unauthorized] = asyncio.get_running_loop().create_future()
+    handler = _handler(
+        client,
+        routes=[_NEWS],
+        login_ended=login_ended,
+    )
+    client.forward_messages.side_effect = error()
+
+    with capture_logs() as logs:
+        await handler.callback(client, _message(_SOURCE_ID))
+        await handler.callback(client, _message(_SOURCE_ID, message_id=8))
+
+    assert client.forward_messages.await_count == 2
+    assert logs == []
+    with pytest.raises(error):
+        login_ended.result()
 
 
 async def test_an_error_outside_a_request_is_not_swallowed(client: MagicMock) -> None:

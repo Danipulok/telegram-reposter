@@ -58,7 +58,7 @@ telegram-reposter run ~/reposter/config.yaml
 
 The first start prints the banner of `kurigram`, the Telegram library it uses, then asks for your phone number (`Enter phone number or bot token:`; type it as `+` and the country code, never a bot token, then `y` to confirm it), the login code Telegram sends you, an email and the code sent to it if Telegram asks for one, and your two-step verification password if you set one, so run it once in a terminal; Ctrl+C at one of these prompts takes effect after Enter. Later starts reuse the session file and need no terminal.
 
-It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: nothing stops a second one on the same file, and the two would share one login.
+It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. It also stops by itself when Telegram ends the login, as when you log it out from another device: it names the session file, which you delete before running it once in a terminal to log in again. A banned or deleted account stops it too, with Telegram's own message. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: nothing stops a second one on the same file, and the two would share one login.
 
 It logs these events to stderr, coloured in a terminal or when `FORCE_COLOR` is set, never when `NO_COLOR` is set, and `kurigram` logs its own lines there too, such as a reconnect, with the time:
 
