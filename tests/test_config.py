@@ -82,9 +82,10 @@ routes:
             id="repeated-name",
         ),
         pytest.param(
-            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1001]}\n",
-            "route 'news' reads -1001, which route 'news' sends to",
-            id="reads-own-target",
+            "session: main\nroutes:\n  - {name: news, sources: {chats: [77, -1001]}, targets: [77, -1001]}\n",
+            "route 'news' reads -1001, which route 'news' sends to\n"
+            "{path}: route 'news' reads 77, which route 'news' sends to",
+            id="reads-own-targets",
         ),
         pytest.param(
             "session: main\nroutes:\n"
