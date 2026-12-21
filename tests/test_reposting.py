@@ -472,13 +472,82 @@ async def test_a_target_in_slow_mode_gets_the_post_after_the_wait(
     handler = _handler(client, routes=[_NEWS])
     client.forward_messages.side_effect = [SlowmodeWait(value="60"), None, None]
 
-    await handler.callback(client, _message(_SOURCE_ID))
+    with capture_logs() as logs:
+        await handler.callback(client, _message(_SOURCE_ID))
 
     sleep.assert_awaited_once_with(60)
     assert client.forward_messages.await_args_list == [
         call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=7),
         call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=7),
         call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=7),
+    ]
+    assert logs == [
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2001,
+            "seconds": 60,
+            "event": "_forward.wait",
+            "log_level": "info",
+        },
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2001,
+            "event": "_repost.send",
+            "log_level": "info",
+        },
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2002,
+            "event": "_repost.send",
+            "log_level": "info",
+        },
+    ]
+
+
+async def test_a_target_that_refuses_after_its_slow_mode_is_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    client: MagicMock,
+) -> None:
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    handler = _handler(client, routes=[_NEWS])
+    client.forward_messages.side_effect = [SlowmodeWait(value="60"), ChatWriteForbidden(), None]
+
+    with capture_logs() as logs:
+        await handler.callback(client, _message(_SOURCE_ID))
+
+    assert logs == [
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2001,
+            "seconds": 60,
+            "event": "_forward.wait",
+            "log_level": "info",
+        },
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2001,
+            "exc_info": True,
+            "event": "_repost.error",
+            "log_level": "error",
+        },
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2002,
+            "event": "_repost.send",
+            "log_level": "info",
+        },
     ]
 
 
@@ -526,7 +595,6 @@ async def test_only_published_posts_are_handled(
         pytest.param([SlowmodeWait(value="61")], id="slow-mode-over-a-minute"),
         # `kurigram` leaves the wait out of an error it cannot read one from.
         pytest.param([SlowmodeWait()], id="slow-mode-with-no-wait"),
-        pytest.param([SlowmodeWait(value="60"), ChatWriteForbidden()], id="refused-after-slow-mode"),
     ],
 )
 async def test_a_failing_target_is_logged_and_the_next_one_still_served(

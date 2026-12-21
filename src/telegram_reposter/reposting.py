@@ -285,6 +285,7 @@ async def _repost(
                     target=target,
                     chat_id=chat_id,
                     message_id=message_id,
+                    log=target_log,
                 )
 
             except LOGIN_ERRORS as er:
@@ -304,6 +305,7 @@ async def _forward(
     target: ChatIdType,
     chat_id: ChatIdType,
     message_id: int,
+    log: structlog.stdlib.BoundLogger,
 ) -> None:
     try:
         await client.forward_messages(
@@ -318,6 +320,7 @@ async def _forward(
         if er.seconds is None or er.seconds > SLEEP_THRESHOLD:
             raise
 
+        log.info("_forward.wait", seconds=er.seconds)
         await asyncio.sleep(er.seconds)
         await client.forward_messages(
             chat_id=target,
