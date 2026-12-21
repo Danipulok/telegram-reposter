@@ -128,7 +128,7 @@ class Config(_StrictModel):
 
 
 class _Loader(yaml.SafeLoader):
-    """YAML that refuses a key set twice and reads a date as the text written."""
+    """YAML that refuses a key set twice, and reads a date, or a number not in plain decimal, as the text written."""
 
     @override
     def construct_mapping(
@@ -156,12 +156,24 @@ class _Loader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-# PyYAML turns `2024-01-01` into a `date`, so a session or folder named so would change its text.
+# PyYAML turns `2024-01-01` into a `date`, so a session or folder named so would change its text, and reads
+#  `0777` as octal `511` and `1:30` as base 60 `90`, so an id would change its number. A number is decimal digits,
+#  with any `_` after the first digit dropped; any other form stays text, refused where a number is needed.
+#  https://github.com/yaml/pyyaml/blob/575f0e87bcc3b95f4df8da4aaddb0bef4e4553fc/lib/yaml/resolver.py#L186-L193
 #  https://github.com/yaml/pyyaml/blob/575f0e87bcc3b95f4df8da4aaddb0bef4e4553fc/lib/yaml/resolver.py#L207-L214
 _Loader.yaml_implicit_resolvers = {
-    first: [(tag, pattern) for tag, pattern in resolvers if tag != "tag:yaml.org,2002:timestamp"]
+    first: [
+        (tag, pattern)
+        for tag, pattern in resolvers
+        if tag not in {"tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:int"}
+    ]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
+_Loader.add_implicit_resolver(
+    "tag:yaml.org,2002:int",
+    re.compile(r"^[-+]?(?:0|[1-9][0-9_]*)$"),
+    list("-+0123456789"),
+)
 
 
 def _repeated[ItemT: (int, str)](items: Sequence[ItemT]) -> list[ItemT]:

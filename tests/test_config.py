@@ -112,6 +112,16 @@ routes:
             id="quoted-chat-id",
         ),
         pytest.param(
+            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-01002]}\n",
+            "route 'news': targets.1: Input should be a valid integer",
+            id="octal-number",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1:30]}\n",
+            "route 'news': targets.1: Input should be a valid integer",
+            id="sexagesimal-number",
+        ),
+        pytest.param(
             "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002], mode: copy}\n",
             "route 'news': mode: Extra inputs are not permitted",
             id="unknown-key",
@@ -316,3 +326,23 @@ routes:
         ("news", (-1002,)),
         ("art", (-1003,)),
     ]
+
+
+def test_a_number_with_a_plus_sign_is_read_as_a_number(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="session: main\nroutes:\n  - {name: news, sources: {chats: [+1001]}, targets: [-1002]}\n",
+    )
+
+    assert load_config(path).routes[0].sources.chats == frozenset({1001})
+
+
+def test_a_number_with_underscores_keeps_its_digits(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="session: main\nroutes:\n  - {name: news, sources: {chats: [-100_1]}, targets: [-1_002]}\n",
+    )
+
+    route = load_config(path).routes[0]
+
+    assert (route.sources.chats, route.targets) == (frozenset({-1001}), (-1002,))
