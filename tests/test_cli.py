@@ -1,10 +1,10 @@
 import asyncio
-import datetime as dt
 import importlib.util
 import logging
 import re
 import sqlite3
 import sys
+import time
 from collections.abc import AsyncGenerator, Collection, Generator, Mapping
 from importlib.metadata import version
 from pathlib import Path
@@ -473,7 +473,19 @@ def _structlog_set_back() -> Generator[None]:
     structlog.reset_defaults()
 
 
-@pytest.mark.usefixtures("_structlog_set_back")
+@pytest.fixture
+def _eastern_european_time(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Local time two hours ahead of UTC, so a log line in UTC shows on a UTC machine too, such as CI's."""
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "EET-2")
+        time.tzset()
+        yield
+
+    time.tzset()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no `time.tzset`")
+@pytest.mark.usefixtures("_eastern_european_time", "_structlog_set_back")
 def test_main_reads_the_arguments_and_the_environment(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -494,14 +506,13 @@ def test_main_reads_the_arguments_and_the_environment(
     # Log lines go to stderr with the local time zone, as stdout keeps the login prompts.
     structlog.get_logger().info("test.send")
 
-    zone = dt.datetime.now().astimezone().strftime("%Z")
-    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[info\s*\] test.send\s*\n", capsys.readouterr().err)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d EET \[info\s*\] test.send\s*\n", capsys.readouterr().err)
 
     # `kurigram`'s own lines, a reconnect at INFO among them, carry the time and zone too.
     logging.getLogger("pyrogram.session.session").info("Restarting session due to - %s", "OSError")
 
     assert re.fullmatch(
-        rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[INFO\] pyrogram\.session\.session:"
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d EET \[INFO\] pyrogram\.session\.session:"
         r" Restarting session due to - OSError\n",
         capsys.readouterr().err,
     )
