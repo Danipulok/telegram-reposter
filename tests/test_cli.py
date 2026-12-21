@@ -28,6 +28,7 @@ from pyrogram.errors import (
     UserDeactivatedBan,
 )
 from pyrogram.handlers import MessageHandler
+from pyrogram.session import Session
 from structlog.testing import capture_logs
 
 from telegram_reposter import cli, sources
@@ -112,6 +113,9 @@ def _client() -> MagicMock:
     client.dispatcher = MagicMock(spec=Dispatcher)
     client.dispatcher.update_parsers = dict.fromkeys(Dispatcher.NEW_MESSAGE_UPDATES, AsyncMock())
     client.updates_watchdog_task = MagicMock(spec=asyncio.Task)
+
+    # `Client` sets its session once connected, so the spec has none.
+    client.session = MagicMock(spec=Session)
     return client
 
 
@@ -351,6 +355,104 @@ def test_a_login_the_watchdog_finds_ended_stops_with_one_line(
     assert at_the_stop == [None]
 
 
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        pytest.param(
+            AuthKeyUnregistered(),
+            "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
+            " delete this file and run it once in a terminal to log in again",
+            id="login-ended",
+        ),
+        pytest.param(
+            # `kurigram` leaves `BadMsgNotification` unannotated.
+            BadMsgNotification(64),  # type: ignore[no-untyped-call]
+            "Telegram refused to reconnect ([64] Invalid container.); start it again",
+            id="refused",
+        ),
+    ],
+)
+def test_a_reconnect_that_fails_for_good_stops_with_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    error: Exception,
+    message: str,
+) -> None:
+    client = _client()
+    client.session.restart.side_effect = error
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    # The session reconnects in a task nobody awaits, as `kurigram` does, while the run idles; `pyrogram.idle`
+    #  returns once cancelled, and a run left waiting ends on the timeout instead.
+    reconnects: list[asyncio.Task[None]] = []
+    cancelled: list[bool] = []
+
+    async def reconnect_then_idle() -> None:
+        reconnects.append(asyncio.create_task(client.session.restart()))
+
+        try:
+            async with asyncio.timeout(5):
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+
+    monkeypatch.setattr(pyrogram, "idle", reconnect_then_idle)
+
+    with capture_logs(), pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == "telegram-reposter: " + message.format(session=tmp_path / "account.session")
+    assert cancelled == [True]
+    # The error went to the run, not to asyncio's "Task exception was never retrieved".
+    assert reconnects[0].result() is None
+
+
+def test_a_reconnect_that_fails_for_good_before_the_run_is_ready_stops_with_its_own_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    client = _client()
+    client.session.restart.side_effect = AuthKeyUnregistered()
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    reconnects: list[asyncio.Task[None]] = []
+
+    # The reconnect fails while the folders are read, and the next request, waiting for a session that never starts
+    #  again, times out, as `kurigram` makes it.
+    async def reconnect_then_time_out(
+        _client: pyrogram.Client,
+        *,
+        names: Collection[str],
+    ) -> dict[str, frozenset[int]]:
+        reconnects.append(asyncio.create_task(client.session.restart()))
+        await asyncio.wait({reconnects[0]})
+        raise TimeoutError(names)
+
+    monkeypatch.setattr(sources, "read_folder_chats", reconnect_then_time_out)
+
+    with capture_logs(), pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        f"telegram-reposter: {tmp_path / 'account.session'}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
+        " delete this file and run it once in a terminal to log in again"
+    )
+    assert reconnects[0].result() is None
+
+
 def test_a_failed_watchdog_is_logged_and_the_stop_goes_on(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -421,7 +523,7 @@ def test_a_watchdog_cancelled_at_the_stop_logs_nothing(
     assert ([log["event"] for log in logs], caplog.records) == (["_run.ready"], [])
 
 
-def test_a_login_ended_while_stopping_stops_with_one_line(
+def test_a_stopped_while_stopping_stops_with_one_line(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:

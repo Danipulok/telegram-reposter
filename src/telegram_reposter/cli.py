@@ -14,15 +14,26 @@ from typing import TYPE_CHECKING, Final
 
 import pyrogram
 import structlog
-from pyrogram.errors import AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked, Unauthorized
+from pyrogram.errors import (
+    AuthKeyInvalid,
+    AuthKeyUnregistered,
+    BadMsgNotification,
+    SessionExpired,
+    SessionRevoked,
+    Unauthorized,
+)
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
-from telegram_reposter.reposting import REQUEST_ERRORS, add_reposting, end_login
+from telegram_reposter.reposting import REQUEST_ERRORS, add_reposting, end_run
 from telegram_reposter.sources import resolve_routes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from pyrogram.session import Session
+
+    from telegram_reposter.config import Route
 
 __all__ = [
     "command",
@@ -181,14 +192,15 @@ def command(
 
     try:
         asyncio.run(
-            _run(
+            _start(
                 parsed.config,
                 app=app,
             )
         )
     except ConfigError as er:
         sys.exit("\n".join(f"telegram-reposter: {line}" for line in str(er).splitlines()))
-    # A refusal or a lost connection at start, or an `Unauthorized` while running; each forward catches the rest.
+    # A refusal or a lost connection at start, a reconnect refused for good, or an `Unauthorized` while running; each
+    #  forward catches the rest.
     except REQUEST_ERRORS as er:
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
@@ -201,7 +213,7 @@ def command(
         sys.exit(_INTERRUPTED)
 
 
-async def _run(
+async def _start(
     config_path: Path,
     *,
     app: TelegramApp,
@@ -213,39 +225,12 @@ async def _run(
         workdir=config_path.parent,
     )
     session_file: Path = config_path.parent / f"{config.session}.session"
-    login_ended: asyncio.Future[Unauthorized] = asyncio.get_running_loop().create_future()
 
     try:
-        async with client:
-            client.updates_watchdog_task.add_done_callback(
-                functools.partial(
-                    _watchdog_ended,
-                    client=client,
-                    login_ended=login_ended,
-                )
-            )
-            routes = await resolve_routes(client, routes=config.routes)
-            add_reposting(
-                client,
-                routes=routes,
-                login_ended=login_ended,
-            )
-
-            _logger.info(
-                "_run.ready",
-                routes={resolved.route.name: len(resolved.chats) for resolved in routes},
-            )
-            # `kurigram` leaves `idle` unannotated.
-            idle = asyncio.ensure_future(pyrogram.idle())  # type: ignore[no-untyped-call]
-            await asyncio.wait({idle, login_ended}, return_when=asyncio.FIRST_COMPLETED)
-            if login_ended.done():
-                idle.cancel()
-                await idle
-
-        # Also set by a post the stop still sends, after Ctrl+C.
-        if login_ended.done():
-            login_ended.result()
-
+        await _run(
+            client,
+            routes=config.routes,
+        )
     except _LOGIN_ENDED as er:
         msg = f"{session_file}: Telegram ended this login ({er.ID}); {_LOG_IN_AGAIN}"
         raise ConfigError(msg) from er
@@ -254,13 +239,61 @@ async def _run(
         raise ConfigError(msg) from er
 
 
+async def _run(
+    client: pyrogram.Client,
+    *,
+    routes: Sequence[Route],
+) -> None:
+    """Forward the posts `routes` read until Ctrl+C, an ended login or a reconnect refused for good."""
+    stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    try:
+        async with client:
+            client.updates_watchdog_task.add_done_callback(
+                functools.partial(
+                    _watchdog_ended,
+                    client=client,
+                    stopped=stopped,
+                )
+            )
+            # `kurigram` types the session as optional, while a started client always has one.
+            #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/connect.py#L53
+            _end_on_failed_restart(
+                client.session,  # type: ignore[arg-type]
+                stopped=stopped,
+            )
+            resolved_routes = await resolve_routes(client, routes=routes)
+            add_reposting(
+                client,
+                routes=resolved_routes,
+                stopped=stopped,
+            )
+
+            _logger.info(
+                "_run.ready",
+                routes={resolved.route.name: len(resolved.chats) for resolved in resolved_routes},
+            )
+            # `kurigram` leaves `idle` unannotated.
+            idle = asyncio.ensure_future(pyrogram.idle())  # type: ignore[no-untyped-call]
+            await asyncio.wait({idle, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if not idle.done():
+                idle.cancel()
+                await idle
+    # The error the run stopped on is the cause, while a request that fails after it, such as one waiting for a
+    #  session that never starts again, says only that it timed out. Also set by a post the stop still sends,
+    #  or a reconnect failing for good, after Ctrl+C.
+    finally:
+        if stopped.done():
+            stopped.result()
+
+
 def _watchdog_ended(
     watchdog: asyncio.Task[None],
     *,
     client: pyrogram.Client,
-    login_ended: asyncio.Future[Unauthorized],
+    stopped: asyncio.Future[None],
 ) -> None:
-    """Hand an `Unauthorized` error that ended `client`'s update watchdog to `login_ended`, and log any other."""
+    """Hand an `Unauthorized` error that ended `client`'s update watchdog to `stopped`, and log any other."""
     if watchdog.cancelled() or (error := watchdog.exception()) is None:
         return
 
@@ -271,9 +304,37 @@ def _watchdog_ended(
     #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L66-L74
     client.updates_watchdog_task = None  # type: ignore[assignment]
     if isinstance(error, Unauthorized):
-        end_login(login_ended, error=error)
+        end_run(stopped, error=error)
     else:
         _logger.error("_watchdog_ended.error", error=error)
+
+
+def _end_on_failed_restart(
+    session: Session,
+    *,
+    stopped: asyncio.Future[None],
+) -> None:
+    """Have `session` set the error that stops its reconnect for good on `stopped`, saying what to do."""
+    kurigram_restart = session.restart
+
+    # `kurigram` reconnects in a task nobody awaits, and a start that fails on an ended login or on a message
+    #  Telegram cannot take and that cannot be sent again stops the session for good before raising there; any
+    #  other request error schedules one more reconnect. The run then stayed up forwarding nothing, with only asyncio's
+    #  "Task exception was never retrieved".
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L284-L300
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L384-L400
+    async def restart() -> None:
+        try:
+            # `kurigram` leaves `restart` unannotated.
+            await kurigram_restart()  # type: ignore[no-untyped-call]
+        # An ended login or a banned account says what to do already.
+        except Unauthorized as er:
+            end_run(stopped, error=er)
+        except BadMsgNotification as er:
+            end_run(stopped, error=ConnectionError(f"Telegram refused to reconnect ({er}); start it again"))
+
+    # The session calls `restart` through itself, so the one on the session is what runs.
+    session.restart = restart  # type: ignore[method-assign]
 
 
 def _session_hint(error: sqlite3.Error) -> str:

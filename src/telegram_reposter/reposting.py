@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 __all__ = [
     "REQUEST_ERRORS",
     "add_reposting",
-    "end_login",
+    "end_run",
 ]
 
 _logger = structlog.stdlib.get_logger(__name__)
@@ -75,12 +75,12 @@ def add_reposting(
     client: pyrogram.Client,
     *,
     routes: Sequence[ResolvedRoute],
-    login_ended: asyncio.Future[Unauthorized],
+    stopped: asyncio.Future[None],
 ) -> None:
     """Forward each new post of the chats `routes` read to their targets, from the next update on.
 
     The first `Unauthorized` error of an update, a parse or a forward, the login ended or the account banned or
-    deleted, is set on `login_ended`, as every later request fails the same way.
+    deleted, is set on `stopped`, as every later request fails the same way.
     """
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
     handled: deque[tuple[ChatIdType, int]] = deque(maxlen=_REMEMBERED_MESSAGES)
@@ -88,11 +88,11 @@ def add_reposting(
     _parse_only_read(
         client,
         read=read,
-        login_ended=login_ended,
+        stopped=stopped,
     )
     _log_failed_updates(
         client,
-        login_ended=login_ended,
+        stopped=stopped,
     )
 
     async def on_message(
@@ -136,7 +136,7 @@ def add_reposting(
                 routes=routes,
             )
         except Unauthorized as er:
-            end_login(login_ended, error=er)
+            end_run(stopped, error=er)
 
     # A post the account schedules arrives at once, numbered in the chat's schedule queue, not its history.
     #  https://core.telegram.org/api/scheduled-messages
@@ -152,7 +152,7 @@ def _parse_only_read(
     client: pyrogram.Client,
     *,
     read: frozenset[ChatIdType],
-    login_ended: asyncio.Future[Unauthorized],
+    stopped: asyncio.Future[None],
 ) -> None:
     """Have `client` parse a new message only in a chat of `read`, logging a failed parse with the message's ids."""
     # `kurigram` keys its parsers by each update type, after first building them keyed by tuples of types.
@@ -180,7 +180,7 @@ def _parse_only_read(
         try:
             return await parse_message(update, users, chats)
         except Unauthorized as er:
-            end_login(login_ended, error=er)
+            end_run(stopped, error=er)
             return None, type(None)
         except REQUEST_ERRORS:
             _logger.exception(
@@ -197,9 +197,9 @@ def _parse_only_read(
 def _log_failed_updates(
     client: pyrogram.Client,
     *,
-    login_ended: asyncio.Future[Unauthorized],
+    stopped: asyncio.Future[None],
 ) -> None:
-    """Have `client` log a batch of updates it fails to take, and set an `Unauthorized` error on `login_ended`."""
+    """Have `client` log a batch of updates it fails to take, and set an `Unauthorized` error on `stopped`."""
     kurigram_handle_updates = client.handle_updates
 
     # Before it hands updates over, `kurigram` asks Telegram for a private chat's or basic group's new message, and
@@ -214,7 +214,7 @@ def _log_failed_updates(
             # `kurigram` leaves `handle_updates` unannotated.
             await kurigram_handle_updates(updates)  # type: ignore[no-untyped-call]
         except Unauthorized as er:
-            end_login(login_ended, error=er)
+            end_run(stopped, error=er)
         except REQUEST_ERRORS:
             _logger.exception("handle_updates.error")
 
@@ -222,14 +222,14 @@ def _log_failed_updates(
     client.handle_updates = handle_updates  # type: ignore[method-assign]
 
 
-def end_login(
-    login_ended: asyncio.Future[Unauthorized],
+def end_run(
+    stopped: asyncio.Future[None],
     *,
-    error: Unauthorized,
+    error: Exception,
 ) -> None:
-    """Set the first `Unauthorized` `error` on `login_ended`; the later ones say the same."""
-    if not login_ended.done():
-        login_ended.set_exception(error)
+    """Set the first `error` that stops the run on `stopped`; the later ones say the same."""
+    if not stopped.done():
+        stopped.set_exception(error)
 
 
 async def _repost(
