@@ -15,22 +15,23 @@ from typing import TYPE_CHECKING, Final
 import pyrogram
 import structlog
 from pyrogram.errors import (
+    AuthKeyDuplicated,
     AuthKeyInvalid,
     AuthKeyUnregistered,
     BadMsgNotification,
     SessionExpired,
     SessionRevoked,
-    Unauthorized,
 )
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
-from telegram_reposter.reposting import REQUEST_ERRORS, add_reposting, end_run
+from telegram_reposter.reposting import LOGIN_ERRORS, REQUEST_ERRORS, add_reposting, end_run
 from telegram_reposter.sources import resolve_routes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from pyrogram.errors.rpc_error import RPCError
     from pyrogram.session import Session
 
     from telegram_reposter.config import Route
@@ -50,10 +51,12 @@ _API_HASH_VARIABLE: Final[str] = "TELEGRAM_API_HASH"
 #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1056-L1060
 _API_IDS: Final[range] = range(1, 2**31)
 
-# Telegram ended the login: logged out from another device, or expired. A new login fixes it, while a banned or
-#  deleted account, also `Unauthorized`, gets Telegram's own text.
+# Telegram ended the login: logged out from another device, expired, or used by two connections at once. A new
+#  login fixes it, while a banned or deleted account, also `Unauthorized`, gets Telegram's own text.
 #  https://core.telegram.org/api/errors#401-unauthorized
-_LOGIN_ENDED: Final[tuple[type[Unauthorized], ...]] = (
+#  https://core.telegram.org/api/errors#406-not-acceptable
+_LOGIN_ENDED: Final[tuple[type[RPCError], ...]] = (
+    AuthKeyDuplicated,
     AuthKeyInvalid,
     AuthKeyUnregistered,
     SessionExpired,
@@ -199,8 +202,8 @@ def command(
         )
     except ConfigError as er:
         sys.exit("\n".join(f"telegram-reposter: {line}" for line in str(er).splitlines()))
-    # A refusal or a lost connection at start, a reconnect refused for good, or an `Unauthorized` while running; each
-    #  forward catches the rest.
+    # A refusal or a lost connection at start, a reconnect refused for good, or a `LOGIN_ERRORS` error while running;
+    #  each forward catches the rest.
     except REQUEST_ERRORS as er:
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
@@ -293,7 +296,7 @@ def _watchdog_ended(
     client: pyrogram.Client,
     stopped: asyncio.Future[None],
 ) -> None:
-    """Hand an `Unauthorized` error that ended `client`'s update watchdog to `stopped`, and log any other."""
+    """Hand a `LOGIN_ERRORS` error that ended `client`'s update watchdog to `stopped`, and log any other."""
     if watchdog.cancelled() or (error := watchdog.exception()) is None:
         return
 
@@ -303,7 +306,7 @@ def _watchdog_ended(
     #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L533-L549
     #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L66-L74
     client.updates_watchdog_task = None  # type: ignore[assignment]
-    if isinstance(error, Unauthorized):
+    if isinstance(error, LOGIN_ERRORS):
         end_run(stopped, error=error)
     else:
         _logger.error("_watchdog_ended.error", error=error)
@@ -328,7 +331,7 @@ def _end_on_failed_restart(
             # `kurigram` leaves `restart` unannotated.
             await kurigram_restart()  # type: ignore[no-untyped-call]
         # An ended login or a banned account says what to do already.
-        except Unauthorized as er:
+        except LOGIN_ERRORS as er:
             end_run(stopped, error=er)
         except BadMsgNotification as er:
             end_run(stopped, error=ConnectionError(f"Telegram refused to reconnect ({er}); start it again"))

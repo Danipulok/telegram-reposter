@@ -9,12 +9,12 @@ from inline_snapshot import snapshot
 from pyrogram import enums, raw, types
 from pyrogram.dispatcher import Dispatcher
 from pyrogram.errors import (
+    AuthKeyDuplicated,
     AuthKeyUnregistered,
     BadMsgNotification,
     ChatWriteForbidden,
     SessionRevoked,
     SlowmodeWait,
-    Unauthorized,
     UserDeactivatedBan,
 )
 from pyrogram.handlers import MessageHandler
@@ -27,6 +27,7 @@ from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
 
 if TYPE_CHECKING:
+    from pyrogram.errors.rpc_error import RPCError
     from structlog.typing import EventDict
 
 _SOURCE_ID: Final[int] = -1001
@@ -243,8 +244,19 @@ async def test_a_read_message_that_fails_to_parse_is_logged(client: MagicMock) -
     )
 
 
-async def test_an_ended_login_while_parsing_is_handed_over(client: MagicMock) -> None:
-    client.dispatcher.update_parsers[raw.types.UpdateNewMessage].side_effect = AuthKeyUnregistered()
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(AuthKeyUnregistered, id="login-ended"),
+        pytest.param(AuthKeyDuplicated, id="login-used-twice"),
+    ],
+)
+async def test_an_ended_login_while_parsing_is_handed_over(
+    client: MagicMock,
+    *,
+    error: type[RPCError],
+) -> None:
+    client.dispatcher.update_parsers[raw.types.UpdateNewMessage].side_effect = error()
     stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     _handler(
         client,
@@ -261,7 +273,7 @@ async def test_an_ended_login_while_parsing_is_handed_over(client: MagicMock) ->
 
     assert result == (None, type(None))
     assert logs == []
-    with pytest.raises(AuthKeyUnregistered):
+    with pytest.raises(error):
         stopped.result()
 
 
@@ -326,16 +338,23 @@ async def test_an_error_outside_a_request_while_taking_updates_is_not_swallowed(
         )
 
 
-async def test_an_ended_login_while_taking_updates_is_handed_over() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(AuthKeyUnregistered, id="login-ended"),
+        pytest.param(AuthKeyDuplicated, id="login-used-twice"),
+    ],
+)
+async def test_an_ended_login_while_taking_updates_is_handed_over(*, error: type[RPCError]) -> None:
     stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
     logs = await _take_a_private_message(
         stopped,
-        error=AuthKeyUnregistered(),
+        error=error(),
     )
 
     assert logs == []
-    with pytest.raises(AuthKeyUnregistered):
+    with pytest.raises(error):
         stopped.result()
 
 
@@ -533,12 +552,13 @@ async def test_a_failing_target_is_logged_and_the_next_one_still_served(
         pytest.param(AuthKeyUnregistered, id="login-ended"),
         pytest.param(SessionRevoked, id="session-revoked"),
         pytest.param(UserDeactivatedBan, id="account-banned"),
+        pytest.param(AuthKeyDuplicated, id="login-used-twice"),
     ],
 )
 async def test_a_lost_login_stops_the_post_and_is_handed_over(
     client: MagicMock,
     *,
-    error: type[Unauthorized],
+    error: type[RPCError],
 ) -> None:
     stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     handler = _handler(

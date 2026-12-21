@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, Collection, Generator, Mapping
 from importlib.metadata import version
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace, TracebackType
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from unittest.mock import AsyncMock, MagicMock
 
 import pyrogram
@@ -19,12 +19,12 @@ from inline_snapshot import snapshot
 from pyrogram.dispatcher import Dispatcher
 from pyrogram.errors import (
     ApiIdInvalid,
+    AuthKeyDuplicated,
     AuthKeyInvalid,
     AuthKeyUnregistered,
     BadMsgNotification,
     SessionExpired,
     SessionRevoked,
-    Unauthorized,
     UserDeactivatedBan,
 )
 from pyrogram.handlers import MessageHandler
@@ -33,6 +33,9 @@ from structlog.testing import capture_logs
 
 from telegram_reposter import cli, sources
 from telegram_reposter.client import TelegramApp
+
+if TYPE_CHECKING:
+    from pyrogram.errors.rpc_error import RPCError
 
 _ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -242,6 +245,12 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
             id="login-ended",
         ),
         pytest.param(
+            AuthKeyDuplicated(),
+            "{session}: Telegram ended this login (AUTH_KEY_DUPLICATED);"
+            " delete this file and run it once in a terminal to log in again",
+            id="login-used-twice",
+        ),
+        pytest.param(
             UserDeactivatedBan(),
             "Telegram says: [401 USER_DEACTIVATED_BAN] - The current user has been deleted/deactivated"
             " by Telegram's antispam system.",
@@ -253,7 +262,7 @@ def test_a_login_lost_while_running_stops_with_one_line(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,
-    error: Unauthorized,
+    error: RPCError,
     message: str,
 ) -> None:
     client = _client()
@@ -307,6 +316,12 @@ def test_a_login_lost_while_running_stops_with_one_line(
             id="login-ended",
         ),
         pytest.param(
+            AuthKeyDuplicated(),
+            "{session}: Telegram ended this login (AUTH_KEY_DUPLICATED);"
+            " delete this file and run it once in a terminal to log in again",
+            id="login-used-twice",
+        ),
+        pytest.param(
             UserDeactivatedBan(),
             "Telegram says: [401 USER_DEACTIVATED_BAN] - The current user has been deleted/deactivated"
             " by Telegram's antispam system.",
@@ -318,7 +333,7 @@ def test_a_login_the_watchdog_finds_ended_stops_with_one_line(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,
-    error: Unauthorized,
+    error: RPCError,
     message: str,
 ) -> None:
     client = _client()
@@ -363,6 +378,12 @@ def test_a_login_the_watchdog_finds_ended_stops_with_one_line(
             "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
             " delete this file and run it once in a terminal to log in again",
             id="login-ended",
+        ),
+        pytest.param(
+            AuthKeyDuplicated(),
+            "{session}: Telegram ended this login (AUTH_KEY_DUPLICATED);"
+            " delete this file and run it once in a terminal to log in again",
+            id="login-used-twice",
         ),
         pytest.param(
             # `kurigram` leaves `BadMsgNotification` unannotated.
@@ -712,7 +733,7 @@ def _sqlite_error(
                 " delete this file and run it once in a terminal to log in again",
                 id=f"login-ended-{error.ID}",
             )
-            for error in (AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked)
+            for error in (AuthKeyDuplicated, AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked)
         ),
         pytest.param(
             _sqlite_error(sqlite3.OperationalError("no such table: version"), code=sqlite3.SQLITE_ERROR),

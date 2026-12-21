@@ -8,6 +8,7 @@ import structlog
 from pyrogram import enums, filters, raw, utils
 from pyrogram.dispatcher import Dispatcher
 from pyrogram.errors import (
+    AuthKeyDuplicated,
     BadMsgNotification,
     SlowmodeWait,
     Unauthorized,
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
     from telegram_reposter.types import ChatIdType
 
 __all__ = [
+    "LOGIN_ERRORS",
     "REQUEST_ERRORS",
     "add_reposting",
     "end_run",
@@ -49,6 +51,14 @@ REQUEST_ERRORS: Final[tuple[type[Exception], ...]] = (
     RPCError,
     OSError,
     BadMsgNotification,
+)
+
+# The login ended or the account is banned or deleted, so every later request fails the same way. A login two
+#  connections use at once ends as `AUTH_KEY_DUPLICATED`, a 406 error rather than an `Unauthorized` one.
+#  https://core.telegram.org/api/errors#406-not-acceptable
+LOGIN_ERRORS: Final[tuple[type[RPCError], ...]] = (
+    Unauthorized,
+    AuthKeyDuplicated,
 )
 
 # `kurigram` hands over each new message of a private chat or basic group by asking Telegram for
@@ -79,8 +89,7 @@ def add_reposting(
 ) -> None:
     """Forward each new post of the chats `routes` read to their targets, from the next update on.
 
-    The first `Unauthorized` error of an update, a parse or a forward, the login ended or the account banned or
-    deleted, is set on `stopped`, as every later request fails the same way.
+    The first `LOGIN_ERRORS` error of an update, a parse or a forward is set on `stopped`.
     """
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
     handled: deque[tuple[ChatIdType, int]] = deque(maxlen=_REMEMBERED_MESSAGES)
@@ -135,7 +144,7 @@ def add_reposting(
                 message_id=message.id,
                 routes=routes,
             )
-        except Unauthorized as er:
+        except LOGIN_ERRORS as er:
             end_run(stopped, error=er)
 
     # A post the account schedules arrives at once, numbered in the chat's schedule queue, not its history.
@@ -179,7 +188,7 @@ def _parse_only_read(
 
         try:
             return await parse_message(update, users, chats)
-        except Unauthorized as er:
+        except LOGIN_ERRORS as er:
             end_run(stopped, error=er)
             return None, type(None)
         except REQUEST_ERRORS:
@@ -199,7 +208,7 @@ def _log_failed_updates(
     *,
     stopped: asyncio.Future[None],
 ) -> None:
-    """Have `client` log a batch of updates it fails to take, and set an `Unauthorized` error on `stopped`."""
+    """Have `client` log a batch of updates it fails to take, and set a `LOGIN_ERRORS` error on `stopped`."""
     kurigram_handle_updates = client.handle_updates
 
     # Before it hands updates over, `kurigram` asks Telegram for a private chat's or basic group's new message, and
@@ -213,7 +222,7 @@ def _log_failed_updates(
         try:
             # `kurigram` leaves `handle_updates` unannotated.
             await kurigram_handle_updates(updates)  # type: ignore[no-untyped-call]
-        except Unauthorized as er:
+        except LOGIN_ERRORS as er:
             end_run(stopped, error=er)
         except REQUEST_ERRORS:
             _logger.exception("handle_updates.error")
@@ -268,7 +277,7 @@ async def _repost(
                     message_id=message_id,
                 )
 
-            except Unauthorized:
+            except LOGIN_ERRORS:
                 raise
 
             # One target refusing or timing out leaves the rest of the targets still to be served.
