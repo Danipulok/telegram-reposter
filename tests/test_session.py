@@ -61,6 +61,10 @@ async def _update_state_deleted(storage: CommittingStorage, /) -> None:
     await storage.delete_update_state(_PEER_ID)
 
 
+async def _update_state_deleted_only(storage: CommittingStorage, /) -> None:
+    await storage.delete_update_state(_PEER_ID)
+
+
 @pytest.mark.parametrize(
     ("write", "query", "expected"),
     [
@@ -137,6 +141,9 @@ async def test_only_the_owner_can_read_the_session_files(tmp_path: Path) -> None
     "write",
     [
         pytest.param(_peers, id="peers"),
+        pytest.param(_usernames, id="usernames"),
+        pytest.param(_update_state, id="update-state"),
+        pytest.param(_update_state_deleted_only, id="update-state-deleted"),
         pytest.param(_saved, id="save"),
     ],
 )
