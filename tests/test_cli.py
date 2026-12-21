@@ -344,6 +344,11 @@ def _sqlite_error(
             id="session-broken",
         ),
         pytest.param(
+            sqlite3.ProgrammingError("Cannot operate on a closed database."),
+            "telegram-reposter: {tmp_path}/account.session: Cannot operate on a closed database.",
+            id="session-error-with-no-code",
+        ),
+        pytest.param(
             ConnectionError(),
             "telegram-reposter: could not reach Telegram (ConnectionError)",
             id="no-network-no-text",

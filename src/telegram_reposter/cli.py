@@ -232,9 +232,10 @@ async def _run(
 
 def _session_hint(error: sqlite3.Error) -> str:
     """What to do about `error` on the session file, appended to its line."""
-    # The low 8 bits of an extended code, such as `SQLITE_READONLY_DIRECTORY`, are its primary code.
+    # The low 8 bits of an extended code, such as `SQLITE_READONLY_DIRECTORY`, are its primary code; an error
+    #  the `sqlite3` module raises itself, such as on a closed connection, has no code.
     #  https://www.sqlite.org/rescode.html#primary_result_codes_versus_extended_result_codes
-    code: int = error.sqlite_errorcode & 0xFF
+    code: int = getattr(error, "sqlite_errorcode", 0) & 0xFF
     # Not a session file, or an empty one with no tables.
     if code in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR}:
         return "; delete it to log in again"
