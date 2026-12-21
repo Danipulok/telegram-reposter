@@ -339,6 +339,23 @@ async def test_a_read_group_upgraded_to_a_supergroup_is_logged(client: MagicMock
     )
 
 
+async def test_a_target_named_twice_gets_the_post_once(client: MagicMock) -> None:
+    twice = _route(
+        "twice",
+        chats=frozenset({_SOURCE_ID}),
+        targets=(-2002, -2002),
+    )
+    handler = _handler(client, routes=[twice])
+
+    await handler.callback(client, _message(_SOURCE_ID))
+
+    client.forward_messages.assert_awaited_once_with(
+        chat_id=-2002,
+        from_chat_id=_SOURCE_ID,
+        message_ids=7,
+    )
+
+
 async def test_a_target_of_two_routes_reading_one_chat_gets_the_post_once(client: MagicMock) -> None:
     shared = _route(
         "shared",

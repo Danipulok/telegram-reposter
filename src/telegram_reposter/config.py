@@ -91,10 +91,6 @@ class Route(_StrictModel):
             msg: str = "a route sends to at least one target"
             raise ValueError(msg)
 
-        if repeated := _repeated(self.targets):
-            msg = f"targets repeat: {repeated}"
-            raise ValueError(msg)
-
         return self
 
 

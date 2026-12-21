@@ -73,11 +73,6 @@ routes:
             id="no-targets",
         ),
         pytest.param(
-            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002, -1002]}\n",
-            "route 'news': targets repeat: [-1002]",
-            id="repeated-target",
-        ),
-        pytest.param(
             "session: main\nroutes:\n"
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002]}\n"
             "  - {name: art, sources: {chats: [-1003]}, targets: [-1004]}\n"
@@ -326,6 +321,15 @@ routes:
         ("news", (-1002,)),
         ("art", (-1003,)),
     ]
+
+
+def test_a_target_set_twice_is_kept(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002, -1002]}\n",
+    )
+
+    assert load_config(path).routes[0].targets == (-1002, -1002)
 
 
 def test_a_number_with_a_plus_sign_is_read_as_a_number(tmp_path: Path) -> None:
