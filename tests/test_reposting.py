@@ -183,6 +183,34 @@ async def test_only_a_message_of_a_read_chat_is_parsed(
     assert parse_message.await_count == (len(Dispatcher.NEW_MESSAGE_UPDATES) if parsed else 0)
 
 
+async def test_the_dispatcher_of_a_real_client_skips_an_unread_chat() -> None:
+    # The other tests set the parsers themselves, so a `kurigram` that keys them another way would pass them.
+    client = pyrogram.Client(
+        "account",
+        api_id=1,
+        api_hash="0123abcd",
+        in_memory=True,
+    )
+    add_reposting(
+        client,
+        routes=[_READ_CHANNEL],
+        login_ended=asyncio.get_running_loop().create_future(),
+    )
+
+    results = [
+        # `kurigram` types its parsers as keyed by tuples of types, then keys them by each type.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/dispatcher.py#L384-L386
+        await client.dispatcher.update_parsers[update_type](  # type: ignore[index]
+            _new_message(raw.types.PeerChannel(channel_id=9)),
+            {},
+            {},
+        )
+        for update_type in Dispatcher.NEW_MESSAGE_UPDATES
+    ]
+
+    assert results == [(None, type(None))] * len(Dispatcher.NEW_MESSAGE_UPDATES)
+
+
 async def test_a_read_message_that_fails_to_parse_is_logged(client: MagicMock) -> None:
     client.dispatcher.update_parsers[raw.types.UpdateNewMessage].side_effect = TimeoutError()
     _handler(
