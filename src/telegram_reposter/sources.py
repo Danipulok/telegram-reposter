@@ -37,13 +37,16 @@ async def resolve_routes(
     member, protected = await _member_chats(client)
     if missing := sorted({chat for route in routes for chat in (*route.sources.chats, *route.targets)} - member):
         msg = (
-            f"the account has no chat with the ids {missing}: join each group and channel,"
+            f"the account has no chat with the ids {', '.join(map(str, missing))}: join each group and channel,"
             " and open a chat with each person or bot, first"
         )
         raise ConfigError(msg)
 
     if restricted := sorted({chat for route in routes for chat in route.sources.chats} & protected):
-        msg = f"the chats with the ids {restricted} restrict forwarding, so their posts cannot be sent"
+        msg = (
+            f"the chats with the ids {', '.join(map(str, restricted))} restrict forwarding,"
+            " so their posts cannot be sent"
+        )
         raise ConfigError(msg)
 
     folder_chats = await read_folder_chats(
