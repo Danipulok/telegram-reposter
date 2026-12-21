@@ -48,7 +48,7 @@ uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Da
 
    A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`.
 
-   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `_repost.error`.
+   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its folders hold only targets or chats it cannot read, makes it refuse to start too. Forwarding restrictions are checked only on channels and groups, so a private chat that restricts forwarding is read anyway, and each of its posts logs `_repost.error`.
 
 ## Run
 
