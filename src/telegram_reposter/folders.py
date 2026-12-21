@@ -29,6 +29,7 @@ async def read_folder_chats(
 
     `kurigram`'s `get_folders` is not used: it asks for the chats of every folder, and Telegram
     answered later requests with a 30 s flood wait.
+    https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/chats/get_folders.py#L62-L70
     """
     if not names:
         return {}
