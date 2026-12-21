@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pyrogram
@@ -18,12 +18,16 @@ from pyrogram.errors import (
     UserDeactivatedBan,
 )
 from pyrogram.handlers import MessageHandler
+from pyrogram.storage import Storage
 from structlog.testing import capture_logs
 
 from telegram_reposter.config import Route, Sources
 from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
+
+if TYPE_CHECKING:
+    from structlog.typing import EventDict
 
 _SOURCE_ID: Final[int] = -1001
 _OTHER_SOURCE_ID: Final[int] = -1002
@@ -256,6 +260,80 @@ async def test_an_ended_login_while_parsing_is_handed_over(client: MagicMock) ->
         )
 
     assert result == (None, type(None))
+    assert logs == []
+    with pytest.raises(AuthKeyUnregistered):
+        login_ended.result()
+
+
+async def _take_a_private_message(
+    login_ended: asyncio.Future[Unauthorized],
+    *,
+    error: Exception,
+) -> list[EventDict]:
+    """The log lines of a real client taking a private chat's new message, its request failing on `error`."""
+    # A real client, as the session calls `handle_updates` through it; `kurigram` asks Telegram for a private
+    #  chat's new message before handing it over.
+    client = pyrogram.Client(
+        "account",
+        api_id=1,
+        api_hash="0123abcd",
+        in_memory=True,
+    )
+
+    client.storage = AsyncMock(spec=Storage)
+    client.invoke = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+    add_reposting(
+        client,
+        routes=[_READ_CHANNEL],
+        login_ended=login_ended,
+    )
+
+    with capture_logs() as logs:
+        # `kurigram` leaves `handle_updates` unannotated.
+        await client.handle_updates(  # type: ignore[no-untyped-call]
+            raw.types.UpdateShortMessage(
+                id=10,
+                user_id=1001,
+                message="hello",
+                pts=2,
+                pts_count=1,
+                date=1,
+            )
+        )
+
+    return logs
+
+
+async def test_a_batch_of_updates_that_fails_to_be_taken_is_logged() -> None:
+    login_ended: asyncio.Future[Unauthorized] = asyncio.get_running_loop().create_future()
+
+    logs = await _take_a_private_message(
+        login_ended,
+        error=TimeoutError(),
+    )
+
+    assert logs == [{"exc_info": True, "event": "handle_updates.error", "log_level": "error"}]
+    assert not login_ended.done()
+
+
+async def test_an_error_outside_a_request_while_taking_updates_is_not_swallowed() -> None:
+    login_ended: asyncio.Future[Unauthorized] = asyncio.get_running_loop().create_future()
+
+    with pytest.raises(KeyError):
+        await _take_a_private_message(
+            login_ended,
+            error=KeyError(1001),
+        )
+
+
+async def test_an_ended_login_while_taking_updates_is_handed_over() -> None:
+    login_ended: asyncio.Future[Unauthorized] = asyncio.get_running_loop().create_future()
+
+    logs = await _take_a_private_message(
+        login_ended,
+        error=AuthKeyUnregistered(),
+    )
+
     assert logs == []
     with pytest.raises(AuthKeyUnregistered):
         login_ended.result()

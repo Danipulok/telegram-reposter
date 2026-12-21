@@ -79,14 +79,19 @@ def add_reposting(
 ) -> None:
     """Forward each new post of the chats `routes` read to their targets, from the next update on.
 
-    The first `Unauthorized` error of a parse or a forward, the login ended or the account banned or deleted, is set
-    on `login_ended`, as every later request fails the same way.
+    The first `Unauthorized` error of an update, a parse or a forward, the login ended or the account banned or
+    deleted, is set on `login_ended`, as every later request fails the same way.
     """
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
     handled: deque[tuple[ChatIdType, int]] = deque(maxlen=_REMEMBERED_MESSAGES)
+
     _parse_only_read(
         client,
         read=read,
+        login_ended=login_ended,
+    )
+    _log_failed_updates(
+        client,
         login_ended=login_ended,
     )
 
@@ -187,6 +192,34 @@ def _parse_only_read(
 
     for update_type in Dispatcher.NEW_MESSAGE_UPDATES:
         parsers[update_type] = parse_read_message
+
+
+def _log_failed_updates(
+    client: pyrogram.Client,
+    *,
+    login_ended: asyncio.Future[Unauthorized],
+) -> None:
+    """Have `client` log a batch of updates it fails to take, and set an `Unauthorized` error on `login_ended`."""
+    kurigram_handle_updates = client.handle_updates
+
+    # Before it hands updates over, `kurigram` asks Telegram for a private chat's or basic group's new message, and
+    #  for the senders of a channel or supergroup message it does not know, whether a route reads that chat or not;
+    #  it goes on past a timeout or a few refusals of the second request. Any other error ended the batch with only
+    #  asyncio's "Task exception was never retrieved", so its posts were lost with no line of ours.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L956-L989
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1004-L1026
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L526
+    async def handle_updates(updates: raw.base.Updates) -> None:
+        try:
+            # `kurigram` leaves `handle_updates` unannotated.
+            await kurigram_handle_updates(updates)  # type: ignore[no-untyped-call]
+        except Unauthorized as er:
+            end_login(login_ended, error=er)
+        except REQUEST_ERRORS:
+            _logger.exception("handle_updates.error")
+
+    # The session calls `handle_updates` through the client, so the one on the client is what runs.
+    client.handle_updates = handle_updates  # type: ignore[method-assign]
 
 
 def end_login(
