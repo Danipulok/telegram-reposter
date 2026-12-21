@@ -55,10 +55,12 @@ def _only_folder(
     name: FolderNameType,
 ) -> _FolderType:
     matching = [folder for folder in folders if folder.title.text == name]
-    if len(matching) != 1:
-        msg: str = (
-            f"folder {name!r}: the account has {len(matching)} folders with this name, and a route needs exactly one"
-        )
+    if not matching:
+        msg = f"folder {name!r}: the account has no folder with this name"
+        raise ConfigError(msg)
+
+    if len(matching) > 1:
+        msg = f"folder {name!r}: the account has {len(matching)} folders with this name, and a route needs exactly one"
         raise ConfigError(msg)
 
     return matching[0]

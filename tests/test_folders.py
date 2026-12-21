@@ -113,22 +113,23 @@ async def test_no_folder_names_reads_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    ("folders", "count"),
+    ("folders", "error"),
     [
-        pytest.param([], 0, id="missing"),
-        pytest.param([_folder("News"), _folder("News")], 2, id="ambiguous"),
-        pytest.param([_folder("news")], 0, id="other-case"),
+        pytest.param([], "the account has no folder with this name", id="missing"),
+        pytest.param(
+            [_folder("News"), _folder("News")],
+            "the account has 2 folders with this name, and a route needs exactly one",
+            id="ambiguous",
+        ),
+        pytest.param([_folder("news")], "the account has no folder with this name", id="other-case"),
     ],
 )
 async def test_a_name_needs_exactly_one_folder(
     folders: list[raw.base.DialogFilter],
     *,
-    count: int,
+    error: str,
 ) -> None:
-    with pytest.raises(
-        ConfigError,
-        match=f"^folder 'News': the account has {count} folders with this name, and a route needs exactly one$",
-    ):
+    with pytest.raises(ConfigError, match=f"^folder 'News': {re.escape(error)}$"):
         await read_folder_chats(_client(folders), names={"News"})
 
 
