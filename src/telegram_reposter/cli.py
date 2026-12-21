@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import importlib.util
 import logging
 import os
 import sqlite3
@@ -58,18 +59,31 @@ _LOGIN_ENDED: Final[tuple[type[Unauthorized], ...]] = (
 
 def main() -> None:
     """The entry point of the `telegram-reposter` script."""
-    # `structlog` stamps local time with no zone, so a log line cannot be placed in time on its own.
-    #  https://github.com/hynek/structlog/blob/8174a86a2f14b5bd295eded733ff5fffc12aa173/src/structlog/_config.py#L42
+    # The one read of the environment; everything below takes it as an argument.
+    environment: Mapping[str, str] = os.environ  # noqa: TID251
+
+    # `structlog`'s own colour rule, read off stderr: none with `NO_COLOR`, nor on Windows without `colorama`,
+    #  where `structlog` raises; else colour with `FORCE_COLOR` or on a terminal.
+    #  https://no-color.org
+    #  https://github.com/hynek/structlog/blob/8174a86a2f14b5bd295eded733ff5fffc12aa173/src/structlog/_config.py#L34-L55
+    #  https://github.com/hynek/structlog/blob/8174a86a2f14b5bd295eded733ff5fffc12aa173/src/structlog/dev.py#L86-L95
+    force_colors: bool = bool(environment.get("FORCE_COLOR"))
+    colors: bool = (
+        not environment.get("NO_COLOR")
+        and (sys.platform != "win32" or importlib.util.find_spec("colorama") is not None)
+        and (force_colors or sys.stderr.isatty())
+    )
     structlog.configure(
+        # Logs go to stderr, as `kurigram`'s do; stdout keeps the login prompts.
+        logger_factory=structlog.PrintLoggerFactory(sys.stderr),
         processors=[
-            structlog.processors.TimeStamper(
-                fmt=_TIME_FORMAT,
-                utc=False,
+            _for_stderr(
+                processor,
+                colors=colors,
+                force_colors=force_colors,
             )
-            if isinstance(processor, structlog.processors.TimeStamper)
-            else processor
             for processor in structlog.get_config()["processors"]
-        ]
+        ],
     )
     # `kurigram` logs through `logging`, which with no setup prints a warning with no time and drops a reconnect,
     #  logged at INFO.
@@ -81,11 +95,35 @@ def main() -> None:
         level=logging.INFO,
     )
 
-    # The one read of the environment; everything below takes it as an argument.
     command(
         sys.argv[1:],
-        environment=os.environ,  # noqa: TID251
+        environment=environment,
     )
+
+
+def _for_stderr(
+    processor: structlog.typing.Processor,
+    *,
+    colors: bool,
+    force_colors: bool,
+) -> structlog.typing.Processor:
+    """`processor`, one of `structlog`'s defaults, set for log lines on stderr that name their time zone."""
+    # `structlog` stamps local time with no zone, so a log line cannot be placed in time on its own, and colours a
+    #  line by whether stdout is a terminal, whatever stderr is.
+    #  https://github.com/hynek/structlog/blob/8174a86a2f14b5bd295eded733ff5fffc12aa173/src/structlog/_config.py#L42-L55
+    if isinstance(processor, structlog.processors.TimeStamper):
+        return structlog.processors.TimeStamper(
+            fmt=_TIME_FORMAT,
+            utc=False,
+        )
+
+    if isinstance(processor, structlog.dev.ConsoleRenderer):
+        return structlog.dev.ConsoleRenderer(
+            colors=colors,
+            force_colors=force_colors,
+        )
+
+    return processor
 
 
 def command(

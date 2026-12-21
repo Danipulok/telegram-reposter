@@ -1,10 +1,11 @@
 import asyncio
 import datetime as dt
+import importlib.util
 import logging
 import re
 import sqlite3
 import sys
-from collections.abc import AsyncGenerator, Collection, Mapping
+from collections.abc import AsyncGenerator, Collection, Generator, Mapping
 from importlib.metadata import version
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -196,9 +197,17 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     )
 
 
+@pytest.fixture
+def _structlog_set_back() -> Generator[None]:
+    """`structlog` set back to its defaults after `cli.main` sets it up."""
+    yield
+
+    structlog.reset_defaults()
+
+
+@pytest.mark.usefixtures("_structlog_set_back")
 def test_main_reads_the_arguments_and_the_environment(
     monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
@@ -207,7 +216,6 @@ def test_main_reads_the_arguments_and_the_environment(
     for name, value in _ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
 
-    request.addfinalizer(structlog.reset_defaults)
     # pytest's own handler on the root logger would make `logging.basicConfig` do nothing.
     monkeypatch.setattr(logging.root, "handlers", [])
     monkeypatch.setattr(logging.root, "level", logging.root.level)
@@ -215,11 +223,11 @@ def test_main_reads_the_arguments_and_the_environment(
     with pytest.raises(SystemExit, match=re.escape(f"telegram-reposter: {config}: No such file or directory")):
         cli.main()
 
-    # Log lines carry the local time zone.
+    # Log lines go to stderr with the local time zone, as stdout keeps the login prompts.
     structlog.get_logger().info("test.send")
 
     zone = dt.datetime.now().astimezone().strftime("%Z")
-    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[info\s*\] test.send\s*\n", capsys.readouterr().out)
+    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[info\s*\] test.send\s*\n", capsys.readouterr().err)
 
     # `kurigram`'s own lines, a reconnect at INFO among them, carry the time and zone too.
     logging.getLogger("pyrogram.session.session").info("Restarting session due to - %s", "OSError")
@@ -229,6 +237,53 @@ def test_main_reads_the_arguments_and_the_environment(
         r" Restarting session due to - OSError\n",
         capsys.readouterr().err,
     )
+
+
+@pytest.mark.parametrize(
+    ("colour_variables", "terminal", "platform", "coloured"),
+    [
+        pytest.param({}, True, "linux", True, id="terminal"),
+        pytest.param({}, False, "linux", False, id="no-terminal"),
+        pytest.param({"NO_COLOR": "1"}, True, "linux", False, id="no-color"),
+        pytest.param({"FORCE_COLOR": "1"}, False, "linux", True, id="force-color"),
+        pytest.param({"FORCE_COLOR": "1"}, True, "win32", False, id="windows-without-colorama"),
+    ],
+)
+@pytest.mark.usefixtures("_structlog_set_back")
+def test_log_lines_are_coloured_by_stderr_and_the_colour_variables(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    colour_variables: dict[str, str],
+    terminal: bool,
+    platform: str,
+    coloured: bool,
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["telegram-reposter", "--version"])
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    for name, value in {**_ENVIRONMENT, **colour_variables}.items():
+        monkeypatch.setenv(name, value)
+
+    # stdout, captured, is never a terminal.
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: terminal)
+    monkeypatch.setattr(sys, "platform", platform)
+    # `pytest` brings `colorama` on Windows, so it is hidden here, as on a Windows install without it.
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, package=None: None if name == "colorama" else find_spec(name, package),
+    )
+
+    with pytest.raises(SystemExit):
+        cli.main()
+
+    renderers = [
+        (processor.colors, processor.force_colors)
+        for processor in structlog.get_config()["processors"]
+        if isinstance(processor, structlog.dev.ConsoleRenderer)
+    ]
+    assert renderers == [(coloured, "FORCE_COLOR" in colour_variables)]
 
 
 def _sqlite_error(

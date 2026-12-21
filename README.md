@@ -60,7 +60,7 @@ The first start prints the banner of `kurigram`, the Telegram library it uses, t
 
 It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: nothing stops a second one on the same file, and the two would share one login.
 
-It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
+It logs these events to stderr, coloured in a terminal or when `FORCE_COLOR` is set, never when `NO_COLOR` is set, and `kurigram` logs its own lines there too, such as a reconnect, with the time:
 
 - `_run.ready`: it started, with the number of chats each route reads.
 - `_repost.send`: a post went to a target.
