@@ -105,15 +105,15 @@ class Config(_StrictModel):
             msg: str = "the config has no routes"
             raise ValueError(msg)
 
+        names = [route.name for route in self.routes]
         problems: list[str] = [
-            f"route {route.name!r} reads {chat}, which route {sender.name!r} sends to"
-            for route in self.routes
+            f"{_label(index, names=names)} reads {chat}, which {_label(sender_index, names=names)} sends to"
+            for index, route in enumerate(self.routes)
             for chat in sorted(route.sources.chats)
-            for sender in self.routes
+            for sender_index, sender in enumerate(self.routes)
             if chat in sender.targets
         ]
 
-        names = [route.name for route in self.routes]
         if repeated := sorted({name for name in names if names.count(name) > 1}):
             problems.insert(0, f"route names repeat: {', '.join(repeated)}")
 
@@ -226,12 +226,12 @@ def _describe(
     *,
     names: Sequence[str],
 ) -> str:
-    """One line for `error`, naming a route by its `name`, else by its number, each list position counted from 1."""
+    """One line for `error`, naming a route as `_label` does."""
     message = error["msg"].removeprefix("Value error, ")
 
     match error["loc"]:
         case ("routes", int(index), *rest):
-            label = f"route {names[index]!r}" if names[index] else f"route {index + 1}"
+            label = _label(index, names=names)
             key = ".".join(str(part + 1) if isinstance(part, int) else part for part in rest)
             parts = [label, key] if key else [label]
 
@@ -239,6 +239,16 @@ def _describe(
             parts = [".".join(str(part) for part in location)] if location else []
 
     return ": ".join([*parts, message])
+
+
+def _label(
+    index: int,
+    *,
+    names: Sequence[str],
+) -> str:
+    """The route at `index` of `names`, by a name no other route has, else by its number, counting from 1."""
+    name = names[index]
+    return f"route {name!r}" if name and names.count(name) == 1 else f"route {index + 1}"
 
 
 def _describe_yaml(error: yaml.YAMLError) -> str:
