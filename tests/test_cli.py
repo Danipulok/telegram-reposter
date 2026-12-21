@@ -111,7 +111,31 @@ def _client() -> MagicMock:
     # `Client` sets its dispatcher in `__init__`, so the spec has none.
     client.dispatcher = MagicMock(spec=Dispatcher)
     client.dispatcher.update_parsers = dict.fromkeys(Dispatcher.NEW_MESSAGE_UPDATES, AsyncMock())
+    client.updates_watchdog_task = MagicMock(spec=asyncio.Task)
     return client
+
+
+def _fail_the_watchdog(
+    client: MagicMock,
+    *,
+    error: Exception,
+) -> list[asyncio.Task[None] | None]:
+    """Have `client`'s update watchdog end on `error` once started; the list gets its task at the stop."""
+    at_the_stop: list[asyncio.Task[None] | None] = []
+
+    async def fail() -> None:
+        raise error
+
+    async def start() -> MagicMock:
+        client.updates_watchdog_task = asyncio.create_task(fail())
+        return client
+
+    async def stop(*_: Exception | None) -> None:
+        at_the_stop.append(client.updates_watchdog_task)
+
+    client.__aenter__.side_effect = start
+    client.__aexit__.side_effect = stop
+    return at_the_stop
 
 
 def _use_client(
@@ -267,6 +291,134 @@ def test_a_login_lost_while_running_stops_with_one_line(
 
     assert raised.value.code == "telegram-reposter: " + message.format(session=tmp_path / "account.session")
     assert stopped_before_the_client == [True]
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        pytest.param(
+            AuthKeyUnregistered(),
+            "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
+            " delete this file and run it once in a terminal to log in again",
+            id="login-ended",
+        ),
+        pytest.param(
+            UserDeactivatedBan(),
+            "Telegram says: [401 USER_DEACTIVATED_BAN] - The current user has been deleted/deactivated"
+            " by Telegram's antispam system.",
+            id="account-banned",
+        ),
+    ],
+)
+def test_a_login_the_watchdog_finds_ended_stops_with_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    error: Unauthorized,
+    message: str,
+) -> None:
+    client = _client()
+    at_the_stop = _fail_the_watchdog(
+        client,
+        error=error,
+    )
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    # `pyrogram.idle` returns once cancelled; a run left waiting ends on the timeout instead.
+    cancelled: list[bool] = []
+
+    async def idle_until_cancelled() -> None:
+        try:
+            async with asyncio.timeout(5):
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+
+    monkeypatch.setattr(pyrogram, "idle", idle_until_cancelled)
+
+    with capture_logs(), pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == "telegram-reposter: " + message.format(session=tmp_path / "account.session")
+    assert cancelled == [True]
+    assert at_the_stop == [None]
+
+
+def test_a_failed_watchdog_is_logged_and_the_stop_goes_on(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    client = _client()
+    error = TimeoutError()
+
+    at_the_stop = _fail_the_watchdog(
+        client,
+        error=error,
+    )
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    async def idle_until_the_watchdog_ends() -> None:
+        await asyncio.wait({client.updates_watchdog_task})
+        # The task's done callbacks run on the next turn of the loop.
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(pyrogram, "idle", idle_until_the_watchdog_ends)
+
+    with capture_logs() as logs:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert logs[1:] == [{"error": error, "event": "_watchdog_ended.error", "log_level": "error"}]
+    assert at_the_stop == [None]
+
+
+def test_a_watchdog_cancelled_at_the_stop_logs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _client()
+
+    async def start() -> MagicMock:
+        client.updates_watchdog_task = asyncio.create_task(asyncio.Event().wait())
+        return client
+
+    # As `kurigram`'s own stop does: cancel the watchdog and wait for it.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L66-L74
+    async def stop(*_: Exception | None) -> None:
+        client.updates_watchdog_task.cancel()
+        await asyncio.wait({client.updates_watchdog_task})
+
+    client.__aenter__.side_effect = start
+    client.__aexit__.side_effect = stop
+
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+    monkeypatch.setattr(pyrogram, "idle", AsyncMock())
+
+    with capture_logs() as logs:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert ([log["event"] for log in logs], caplog.records) == (["_run.ready"], [])
 
 
 def test_a_login_ended_while_stopping_stops_with_one_line(

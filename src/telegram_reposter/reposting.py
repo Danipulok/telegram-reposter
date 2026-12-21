@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 __all__ = [
     "REQUEST_ERRORS",
     "add_reposting",
+    "end_login",
 ]
 
 _logger = structlog.stdlib.get_logger(__name__)
@@ -130,7 +131,7 @@ def add_reposting(
                 routes=routes,
             )
         except Unauthorized as er:
-            _end_login(login_ended, error=er)
+            end_login(login_ended, error=er)
 
     # A post the account schedules arrives at once, numbered in the chat's schedule queue, not its history.
     #  https://core.telegram.org/api/scheduled-messages
@@ -174,7 +175,7 @@ def _parse_only_read(
         try:
             return await parse_message(update, users, chats)
         except Unauthorized as er:
-            _end_login(login_ended, error=er)
+            end_login(login_ended, error=er)
             return None, type(None)
         except REQUEST_ERRORS:
             _logger.exception(
@@ -188,7 +189,7 @@ def _parse_only_read(
         parsers[update_type] = parse_read_message
 
 
-def _end_login(
+def end_login(
     login_ended: asyncio.Future[Unauthorized],
     *,
     error: Unauthorized,

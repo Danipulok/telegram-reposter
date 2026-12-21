@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import functools
 import importlib.util
 import logging
 import os
@@ -13,17 +14,15 @@ from typing import TYPE_CHECKING, Final
 
 import pyrogram
 import structlog
-from pyrogram.errors import AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked
+from pyrogram.errors import AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked, Unauthorized
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
-from telegram_reposter.reposting import REQUEST_ERRORS, add_reposting
+from telegram_reposter.reposting import REQUEST_ERRORS, add_reposting, end_login
 from telegram_reposter.sources import resolve_routes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-
-    from pyrogram.errors import Unauthorized
 
 __all__ = [
     "command",
@@ -218,6 +217,13 @@ async def _run(
 
     try:
         async with client:
+            client.updates_watchdog_task.add_done_callback(
+                functools.partial(
+                    _watchdog_ended,
+                    client=client,
+                    login_ended=login_ended,
+                )
+            )
             routes = await resolve_routes(client, routes=config.routes)
             add_reposting(
                 client,
@@ -246,6 +252,28 @@ async def _run(
     except sqlite3.Error as er:
         msg = f"{session_file}: {er}{_session_hint(er)}"
         raise ConfigError(msg) from er
+
+
+def _watchdog_ended(
+    watchdog: asyncio.Task[None],
+    *,
+    client: pyrogram.Client,
+    login_ended: asyncio.Future[Unauthorized],
+) -> None:
+    """Hand an `Unauthorized` error that ended `client`'s update watchdog to `login_ended`, and log any other."""
+    if watchdog.cancelled() or (error := watchdog.exception()) is None:
+        return
+
+    # After a quiet spell the watchdog checks in with Telegram (`updates.getState`), and ends on its first failed
+    #  request; the stop awaits it again and would raise that error then, so it is dropped here.
+    #  `kurigram` types the task as never `None`, while its own stop sets and checks `None`.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L533-L549
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/auth/terminate.py#L66-L74
+    client.updates_watchdog_task = None  # type: ignore[assignment]
+    if isinstance(error, Unauthorized):
+        end_login(login_ended, error=error)
+    else:
+        _logger.error("_watchdog_ended.error", error=error)
 
 
 def _session_hint(error: sqlite3.Error) -> str:

@@ -67,6 +67,7 @@ It logs these events to stderr, coloured in a terminal or when `FORCE_COLOR` is 
 - `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out); the other targets still get it. This one also prints the traceback.
 - `parse_read_message.error`: a new post of a chat a route reads could not be read (Telegram refused, or timed out), so it is not sent. This one also prints the traceback.
 - `CommittingStorage._committed.error`: the session file could not be written, on a full disk for one. Forwarding goes on, since it needs nothing new from the file; free the disk so the next write lands.
+- `_watchdog_ended.error`: after 15 minutes with no update, `kurigram` checks in with Telegram (`updates.getState`), and that request failed (no network, or Telegram timed out). It does not check in again until the next start, so a connection on which Telegram goes quiet stays quiet; restart it to bring the check back.
 - `on_message.upgrade`: Telegram moved a group a route reads into a new supergroup, with a new id. Nothing more is sent from it until you put the new id in the config and restart.
 
 ## Develop
