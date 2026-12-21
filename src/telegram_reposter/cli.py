@@ -55,6 +55,8 @@ _TIME_FORMAT: Final[str] = "%Y-%m-%d %H:%M:%S %Z"
 # The exit status of a process stopped by `SIGINT`, 128 + 2.
 _INTERRUPTED: Final[int] = 130
 
+_LOG_IN_AGAIN: Final[str] = "delete this file and run it once in a terminal to log in again"
+
 _ENVIRONMENT_HELP: Final[str] = (
     f"Set {_API_ID_VARIABLE} and {_API_HASH_VARIABLE} to your app's api_id and api_hash, from https://my.telegram.org/apps."
 )
@@ -239,7 +241,7 @@ async def _run(
             login_ended.result()
 
     except _LOGIN_ENDED as er:
-        msg = f"{session_file}: Telegram ended this login ({er.ID}); delete it to log in again"
+        msg = f"{session_file}: Telegram ended this login ({er.ID}); {_LOG_IN_AGAIN}"
         raise ConfigError(msg) from er
     except sqlite3.Error as er:
         msg = f"{session_file}: {er}{_session_hint(er)}"
@@ -254,7 +256,7 @@ def _session_hint(error: sqlite3.Error) -> str:
     code: int = getattr(error, "sqlite_errorcode", 0) & 0xFF
     # Not a session file, or an empty one with no tables.
     if code in {sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_ERROR}:
-        return "; delete it to log in again"
+        return f"; {_LOG_IN_AGAIN}"
 
     if code in {sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN}:
         return "; the file and its folder must be writable"

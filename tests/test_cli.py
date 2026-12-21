@@ -209,7 +209,8 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     [
         pytest.param(
             AuthKeyUnregistered(),
-            "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED); delete it to log in again",
+            "{session}: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
+            " delete this file and run it once in a terminal to log in again",
             id="login-ended",
         ),
         pytest.param(
@@ -308,7 +309,7 @@ def test_a_login_ended_while_stopping_stops_with_one_line(
 
     assert raised.value.code == (
         f"telegram-reposter: {tmp_path}/account.session: Telegram ended this login (AUTH_KEY_UNREGISTERED);"
-        " delete it to log in again"
+        " delete this file and run it once in a terminal to log in again"
     )
 
 
@@ -443,25 +444,27 @@ def _sqlite_error(
             pytest.param(
                 error(),
                 f"telegram-reposter: {{tmp_path}}/account.session: Telegram ended this login ({error.ID});"
-                " delete it to log in again",
+                " delete this file and run it once in a terminal to log in again",
                 id=f"login-ended-{error.ID}",
             )
             for error in (AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked)
         ),
         pytest.param(
             _sqlite_error(sqlite3.OperationalError("no such table: version"), code=sqlite3.SQLITE_ERROR),
-            "telegram-reposter: {tmp_path}/account.session: no such table: version; delete it to log in again",
+            "telegram-reposter: {tmp_path}/account.session: no such table: version;"
+            " delete this file and run it once in a terminal to log in again",
             id="session-empty",
         ),
         pytest.param(
             _sqlite_error(sqlite3.DatabaseError("file is not a database"), code=sqlite3.SQLITE_NOTADB),
-            "telegram-reposter: {tmp_path}/account.session: file is not a database; delete it to log in again",
+            "telegram-reposter: {tmp_path}/account.session: file is not a database;"
+            " delete this file and run it once in a terminal to log in again",
             id="session-broken",
         ),
         pytest.param(
             _sqlite_error(sqlite3.DatabaseError("database disk image is malformed"), code=sqlite3.SQLITE_CORRUPT),
             "telegram-reposter: {tmp_path}/account.session: database disk image is malformed;"
-            " delete it to log in again",
+            " delete this file and run it once in a terminal to log in again",
             id="session-corrupt",
         ),
         pytest.param(
