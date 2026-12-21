@@ -9,7 +9,7 @@ routes:
       chats: [-1001234567890, -1001234567891]
     targets: [-1009876543210, -1009876543211]
 
-  # Each chat in the account's chat folder "Art" is read.
+  # Each chat added by hand to the account's chat folder "Art" is read.
   - name: art
     sources:
       folders: [Art]
