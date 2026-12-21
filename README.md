@@ -20,6 +20,8 @@ You need [`git`](https://git-scm.com/downloads) and [`uv`](https://docs.astral.s
 uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Danipulok/telegram-reposter
 ```
 
+`uv tool upgrade telegram-reposter` updates it, keeping the 7-day wait, and `uv tool uninstall telegram-reposter` removes it.
+
 ## Set up
 
 1. Register an app at https://my.telegram.org/apps and note its `api_id` and `api_hash`.
