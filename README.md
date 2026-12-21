@@ -10,7 +10,7 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 - Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
 - An album arrives as separate messages, one per photo.
 - It only forwards, so each post keeps its "Forwarded from" header.
-- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`, or a target group's slow mode), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
+- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`, or a target group's slow mode), that target misses the post and `_repost.error` is logged. A shorter wait is waited out, and no other post is sent while it lasts.
 
 ## Install
 
