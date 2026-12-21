@@ -16,8 +16,8 @@ __all__ = [
     "build_client",
 ]
 
-# A flood wait above `kurigram`'s 10 s default raises instead of sleeping; Telegram answered
-#  `messages.GetPeerDialogs` at start with 30 s, and the start failed.
+# A flood wait of up to a minute is slept through, so the request it holds up still goes. `kurigram`'s default
+#  of 10 s raises instead, so a request at start or a forward held up by a longer wait would fail.
 #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L98
 SLEEP_THRESHOLD: Final[int] = 60
 
