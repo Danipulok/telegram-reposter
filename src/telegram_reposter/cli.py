@@ -189,9 +189,9 @@ def command(
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
         sys.exit(f"telegram-reposter: {str(er) or f'could not reach Telegram ({type(er).__name__})'}")
-    # The first start asks for the phone number and login code on the terminal.
+    # The first start asks for the phone number and login code on the terminal, and the prompt has no line end.
     except EOFError:
-        sys.exit("telegram-reposter: the first start logs in, so run it once in a terminal")
+        sys.exit("\ntelegram-reposter: the first start logs in, so run it once in a terminal")
     # A second Ctrl+C, while the first one is still stopping the client.
     except KeyboardInterrupt:
         sys.exit(_INTERRUPTED)

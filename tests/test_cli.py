@@ -366,7 +366,7 @@ def _sqlite_error(
         ),
         pytest.param(
             EOFError(),
-            "telegram-reposter: the first start logs in, so run it once in a terminal",
+            "\ntelegram-reposter: the first start logs in, so run it once in a terminal",
             id="no-terminal",
         ),
     ],
