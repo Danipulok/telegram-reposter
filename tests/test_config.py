@@ -312,6 +312,26 @@ def test_a_name_yaml_reads_as_a_date_is_kept_as_written(tmp_path: Path) -> None:
     assert config.routes[0].sources.folders == {"2024-01-01T10:00:00Z"}
 
 
+def test_a_name_yaml_reads_as_a_yes_or_no_or_a_decimal_is_kept_as_written(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="session: yes\nroutes:\n  - {name: on, sources: {folders: [Off, No, 1.5, .inf]}, targets: [-1002]}\n",
+    )
+
+    config = load_config(path)
+
+    assert config.model_dump() == {
+        "session": "yes",
+        "routes": (
+            {
+                "name": "on",
+                "sources": {"chats": frozenset(), "folders": frozenset({"Off", "No", "1.5", ".inf"})},
+                "targets": (-1002,),
+            },
+        ),
+    }
+
+
 def test_a_merge_key_may_set_a_key_again(tmp_path: Path) -> None:
     path = _write(
         tmp_path,

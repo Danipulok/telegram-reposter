@@ -42,7 +42,7 @@ uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Da
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to.
 
-   Put a name in quotes unless it is plain words (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as a number, a yes or no, or nothing otherwise.
+   Put a name in quotes when it is a whole number (`session: "2024"`) or `null`: YAML reads it as a number or as nothing otherwise.
 
    A chat is never both read and sent to: a chat that is a target of any route cannot be in `sources.chats`, and a folder chat that is a target is skipped. Two routes reading one chat and sharing a target send it the post once. The copy Telegram makes of a channel post in the channel's discussion group is not sent: read the channel itself for its posts.
 
