@@ -16,6 +16,7 @@ import pyrogram
 import pytest
 import structlog
 from inline_snapshot import snapshot
+from pyrogram.dispatcher import Dispatcher
 from pyrogram.errors import (
     ApiIdInvalid,
     AuthKeyInvalid,
@@ -104,6 +105,10 @@ async def _dialogs(*, from_archive: bool) -> AsyncGenerator[SimpleNamespace]:
 def _client() -> MagicMock:
     client = MagicMock(spec=pyrogram.Client)
     client.get_dialogs.side_effect = _dialogs
+
+    # `Client` sets its dispatcher in `__init__`, so the spec has none.
+    client.dispatcher = MagicMock(spec=Dispatcher)
+    client.dispatcher.update_parsers = dict.fromkeys(Dispatcher.NEW_MESSAGE_UPDATES, AsyncMock())
     return client
 
 

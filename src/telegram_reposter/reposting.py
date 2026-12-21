@@ -2,10 +2,11 @@
 
 import asyncio
 from collections import deque
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Protocol, cast
 
 import structlog
-from pyrogram import enums, filters
+from pyrogram import enums, filters, raw, utils
+from pyrogram.dispatcher import Dispatcher
 from pyrogram.errors import BadMsgNotification, SlowmodeWait
 from pyrogram.errors.rpc_error import RPCError
 from pyrogram.handlers import MessageHandler
@@ -28,6 +29,14 @@ __all__ = [
 
 _logger = structlog.stdlib.get_logger(__name__)
 
+type _NewMessageUpdateType = (
+    raw.types.UpdateNewMessage
+    | raw.types.UpdateNewChannelMessage
+    | raw.types.UpdateNewScheduledMessage
+    | raw.types.UpdateNewEphemeralMessage
+)
+
+
 # Besides a refusal (`RPCError`), `kurigram` raises `OSError` on a lost connection or, as `TimeoutError`,
 #  once its own retries run out, and `BadMsgNotification` for a request the server could not take.
 #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L715-L780
@@ -43,6 +52,20 @@ REQUEST_ERRORS: Final[tuple[type[Exception], ...]] = (
 _REMEMBERED_MESSAGES: Final[int] = 1000
 
 
+class _Parser(Protocol):
+    """An update parser of `kurigram`'s dispatcher: the parsed update and the type of handler it goes to."""
+
+    # `kurigram` calls a parser with three positional arguments.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/dispatcher.py#L489-L492
+    async def __call__(  # noqa: PLR0917
+        self,
+        update: _NewMessageUpdateType,
+        users: dict[int, raw.base.User],
+        chats: dict[int, raw.base.Chat],
+        /,
+    ) -> tuple[types.Message | None, type]: ...
+
+
 def add_reposting(
     client: pyrogram.Client,
     *,
@@ -51,13 +74,17 @@ def add_reposting(
     """Forward each new post of the chats `routes` read to their targets, from the next update on."""
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
     handled: deque[tuple[ChatIdType, int]] = deque(maxlen=_REMEMBERED_MESSAGES)
+    _parse_only_read(
+        client,
+        read=read,
+    )
 
     async def on_message(
         _client: pyrogram.Client,
         message: types.Message,
         /,
     ) -> None:
-        if message.chat is None or (chat_id := message.chat.id) is None or chat_id not in read:
+        if message.chat is None or (chat_id := message.chat.id) is None:
             return
 
         # Telegram moves a group that grows or goes public into a new supergroup, whose id no route reads,
@@ -99,6 +126,48 @@ def add_reposting(
             (~filters.service | filters.migrate_to_chat_id) & ~filters.scheduled,
         )
     )
+
+
+def _parse_only_read(
+    client: pyrogram.Client,
+    *,
+    read: frozenset[ChatIdType],
+) -> None:
+    """Have `client` parse a new message only in a chat of `read`, logging a failed parse with the message's ids."""
+    # `kurigram` keys its parsers by each update type, after first building them keyed by tuples of types.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/dispatcher.py#L384-L386
+    parsers = cast("dict[type[raw.base.Update], _Parser]", client.dispatcher.update_parsers)
+    parse_message = parsers[raw.types.UpdateNewMessage]
+
+    # `kurigram` parses each new message of every chat before any handler filter, and may ask Telegram for its
+    #  sender there; a failed request then dropped the post with only `kurigram`'s own traceback. A message of a
+    #  chat no route reads is not parsed, and a failed parse of a read one is logged with its ids. It takes
+    #  three positional arguments, as `_Parser` says.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/dispatcher.py#L491-L505
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/message.py#L1644-L1650
+    async def parse_read_message(  # noqa: PLR0917
+        update: _NewMessageUpdateType,
+        users: dict[int, raw.base.User],
+        chats: dict[int, raw.base.Chat],
+        /,
+    ) -> tuple[types.Message | None, type]:
+        message = update.message
+        peer = message.peer_id
+        if peer is None or (chat_id := utils.get_peer_id(peer)) not in read:
+            return None, type(None)
+
+        try:
+            return await parse_message(update, users, chats)
+        except REQUEST_ERRORS:
+            _logger.exception(
+                "parse_read_message.error",
+                chat_id=chat_id,
+                message_id=message.id,
+            )
+            return None, type(None)
+
+    for update_type in Dispatcher.NEW_MESSAGE_UPDATES:
+        parsers[update_type] = parse_read_message
 
 
 async def _repost(

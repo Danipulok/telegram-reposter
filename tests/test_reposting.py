@@ -6,7 +6,8 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pyrogram
 import pytest
 from inline_snapshot import snapshot
-from pyrogram import enums, types
+from pyrogram import enums, raw, types
+from pyrogram.dispatcher import Dispatcher
 from pyrogram.errors import BadMsgNotification, ChatWriteForbidden, SlowmodeWait
 from pyrogram.handlers import MessageHandler
 from structlog.testing import capture_logs
@@ -18,6 +19,7 @@ from telegram_reposter.types import ChatIdType
 
 _SOURCE_ID: Final[int] = -1001
 _OTHER_SOURCE_ID: Final[int] = -1002
+_PARSED: Final[tuple[str, type]] = ("parsed", MessageHandler)
 
 
 def _route(
@@ -40,6 +42,12 @@ _NEWS: Final[ResolvedRoute] = _route(
     "news",
     chats=frozenset({_SOURCE_ID}),
     targets=(-2001, -2002),
+)
+# Reads the channel `raw.types.PeerChannel(channel_id=1)` names.
+_READ_CHANNEL: Final[ResolvedRoute] = _route(
+    "read-channel",
+    chats=frozenset({-1000000000001}),
+    targets=(-2001,),
 )
 
 
@@ -67,7 +75,11 @@ def _message(
 
 @pytest.fixture
 def client() -> MagicMock:
-    return MagicMock(spec=pyrogram.Client)
+    client = MagicMock(spec=pyrogram.Client)
+    # `Client` sets its dispatcher in `__init__`, so the spec has none.
+    client.dispatcher = MagicMock(spec=Dispatcher)
+    client.dispatcher.update_parsers = dict.fromkeys(Dispatcher.NEW_MESSAGE_UPDATES, AsyncMock(return_value=_PARSED))
+    return client
 
 
 def _handler(
@@ -75,7 +87,10 @@ def _handler(
     *,
     routes: list[ResolvedRoute],
 ) -> MessageHandler:
-    add_reposting(client, routes=routes)
+    add_reposting(
+        client,
+        routes=routes,
+    )
 
     handler = client.add_handler.call_args.args[0]
     assert isinstance(handler, MessageHandler)
@@ -104,23 +119,101 @@ async def test_a_new_post_goes_to_every_target_of_every_route_reading_its_chat(c
     ]
 
 
-@pytest.mark.parametrize(
-    "chat_id",
-    [
-        pytest.param(-1009, id="unread-chat"),
-        pytest.param(None, id="no-chat"),
-    ],
-)
-async def test_a_message_outside_every_route_is_not_sent(
-    client: MagicMock,
-    *,
-    chat_id: int | None,
-) -> None:
+async def test_a_message_with_no_chat_is_not_sent(client: MagicMock) -> None:
     handler = _handler(client, routes=[_NEWS])
 
-    await handler.callback(client, _message(chat_id))
+    await handler.callback(client, _message(None))
 
     client.forward_messages.assert_not_awaited()
+
+
+def _new_message(peer: raw.base.Peer | None) -> raw.types.UpdateNewMessage:
+    return raw.types.UpdateNewMessage(
+        message=raw.types.MessageEmpty(id=7)
+        if peer is None
+        else raw.types.Message(
+            id=7,
+            peer_id=peer,
+            date=0,
+            message="",
+        ),
+        pts=1,
+        pts_count=1,
+    )
+
+
+@pytest.mark.parametrize(
+    ("peer", "parsed"),
+    [
+        pytest.param(raw.types.PeerChannel(channel_id=1), True, id="read-channel"),
+        pytest.param(raw.types.PeerChannel(channel_id=9), False, id="unread-channel"),
+        pytest.param(raw.types.PeerUser(user_id=1001), False, id="unread-private-chat"),
+        pytest.param(None, False, id="empty-message"),
+    ],
+)
+async def test_only_a_message_of_a_read_chat_is_parsed(
+    client: MagicMock,
+    *,
+    peer: raw.base.Peer | None,
+    parsed: bool,
+) -> None:
+    parse_message = client.dispatcher.update_parsers[raw.types.UpdateNewMessage]
+    # The read channel is the second route's, so every route's chats are read, not the first one's alone.
+    _handler(
+        client,
+        routes=[_NEWS, _READ_CHANNEL],
+    )
+
+    results = [
+        await client.dispatcher.update_parsers[update_type](_new_message(peer), {}, {})
+        for update_type in Dispatcher.NEW_MESSAGE_UPDATES
+    ]
+
+    assert results == [_PARSED if parsed else (None, type(None))] * len(Dispatcher.NEW_MESSAGE_UPDATES)
+    assert parse_message.await_count == (len(Dispatcher.NEW_MESSAGE_UPDATES) if parsed else 0)
+
+
+async def test_a_read_message_that_fails_to_parse_is_logged(client: MagicMock) -> None:
+    client.dispatcher.update_parsers[raw.types.UpdateNewMessage].side_effect = TimeoutError()
+    _handler(
+        client,
+        routes=[_READ_CHANNEL],
+    )
+
+    with capture_logs() as logs:
+        result = await client.dispatcher.update_parsers[raw.types.UpdateNewMessage](
+            _new_message(raw.types.PeerChannel(channel_id=1)),
+            {},
+            {},
+        )
+
+    assert result == (None, type(None))
+    assert logs == snapshot(
+        [
+            {
+                "chat_id": -1000000000001,
+                "message_id": 7,
+                "exc_info": True,
+                "event": "parse_read_message.error",
+                "log_level": "error",
+            }
+        ]
+    )
+
+
+async def test_an_error_outside_a_request_while_parsing_is_not_swallowed(client: MagicMock) -> None:
+    client.dispatcher.update_parsers[raw.types.UpdateNewMessage].side_effect = KeyError(1)
+    _handler(
+        client,
+        routes=[_READ_CHANNEL],
+    )
+
+    with pytest.raises(KeyError):
+        await client.dispatcher.update_parsers[raw.types.UpdateNewMessage](
+            _new_message(raw.types.PeerChannel(channel_id=1)),
+            {},
+            {},
+        )
 
 
 @pytest.mark.parametrize(
@@ -168,10 +261,6 @@ async def test_a_message_handed_over_again_is_sent_once_while_remembered(client:
     # One id in two chats, and two ids in one chat, are different posts; the burst repeats 7.
     for chat_id, message_id in [(_SOURCE_ID, 7), (_OTHER_SOURCE_ID, 7), (_SOURCE_ID, 8), (_SOURCE_ID, 7)]:
         await handler.callback(client, _message(chat_id, message_id=message_id))
-
-    # Messages of a chat no route reads leave the remembered ones in place.
-    for message_id in range(1000):
-        await handler.callback(client, _message(-1009, message_id=message_id))
 
     await handler.callback(client, _message(_SOURCE_ID, message_id=7))
 
