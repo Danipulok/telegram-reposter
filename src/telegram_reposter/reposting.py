@@ -89,7 +89,8 @@ def add_reposting(
 ) -> None:
     """Forward each new post of the chats `routes` read to their targets, from the next update on.
 
-    The first `LOGIN_ERRORS` error of an update, a parse or a forward is set on `stopped`.
+    The first `LOGIN_ERRORS` error of an update, a parse or a forward is set on `stopped`, and nothing more is sent
+    once `stopped` is done.
     """
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
     handled: deque[tuple[ChatIdType, int]] = deque(maxlen=_REMEMBERED_MESSAGES)
@@ -136,16 +137,13 @@ def add_reposting(
             return
 
         handled.append(key)
-
-        try:
-            await _repost(
-                client,
-                chat_id=chat_id,
-                message_id=message.id,
-                routes=routes,
-            )
-        except LOGIN_ERRORS as er:
-            end_run(stopped, error=er)
+        await _repost(
+            client,
+            chat_id=chat_id,
+            message_id=message.id,
+            routes=routes,
+            stopped=stopped,
+        )
 
     # A post the account schedules arrives at once, numbered in the chat's schedule queue, not its history.
     #  https://core.telegram.org/api/scheduled-messages
@@ -247,6 +245,7 @@ async def _repost(
     chat_id: ChatIdType,
     message_id: int,
     routes: Sequence[ResolvedRoute],
+    stopped: asyncio.Future[None],
 ) -> None:
     log = _logger.bind(
         chat_id=chat_id,
@@ -269,6 +268,12 @@ async def _repost(
                 target=target,
             )
 
+            # Every request fails the same way once the run stops for good, so neither a post still queued nor
+            #  the rest of the targets of the one in flight is tried.
+            if stopped.done():
+                target_log.warning("_repost.skip")
+                return
+
             try:
                 await _forward(
                     client,
@@ -277,8 +282,8 @@ async def _repost(
                     message_id=message_id,
                 )
 
-            except LOGIN_ERRORS:
-                raise
+            except LOGIN_ERRORS as er:
+                end_run(stopped, error=er)
 
             # One target refusing or timing out leaves the rest of the targets still to be served.
             except REQUEST_ERRORS:

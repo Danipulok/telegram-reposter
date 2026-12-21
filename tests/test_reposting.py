@@ -555,7 +555,7 @@ async def test_a_failing_target_is_logged_and_the_next_one_still_served(
         pytest.param(AuthKeyDuplicated, id="login-used-twice"),
     ],
 )
-async def test_a_lost_login_stops_the_post_and_is_handed_over(
+async def test_a_lost_login_stops_the_post_and_the_ones_after_it(
     client: MagicMock,
     *,
     error: type[RPCError],
@@ -572,9 +572,70 @@ async def test_a_lost_login_stops_the_post_and_is_handed_over(
         await handler.callback(client, _message(_SOURCE_ID))
         await handler.callback(client, _message(_SOURCE_ID, message_id=8))
 
-    assert client.forward_messages.await_count == 2
-    assert logs == []
+    client.forward_messages.assert_awaited_once()
+    assert logs == [
+        {
+            "event": "_repost.skip",
+            "log_level": "warning",
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2002,
+        },
+        {
+            "event": "_repost.skip",
+            "log_level": "warning",
+            "chat_id": _SOURCE_ID,
+            "message_id": 8,
+            "route": "news",
+            "target": -2001,
+        },
+    ]
+
     with pytest.raises(error):
+        stopped.result()
+
+
+async def test_a_run_stopped_during_a_send_skips_the_targets_after_it(client: MagicMock) -> None:
+    stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    handler = _handler(
+        client,
+        routes=[_NEWS],
+        stopped=stopped,
+    )
+
+    # The run stops for good while a send waits, and the send then times out.
+    async def forward_as_the_run_stops(**_: int) -> None:
+        end_run(stopped, error=AuthKeyUnregistered())
+        raise TimeoutError
+
+    client.forward_messages.side_effect = forward_as_the_run_stops
+
+    with capture_logs() as logs:
+        await handler.callback(client, _message(_SOURCE_ID))
+
+    client.forward_messages.assert_awaited_once()
+    assert logs == [
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2001,
+            "exc_info": True,
+            "event": "_repost.error",
+            "log_level": "error",
+        },
+        {
+            "chat_id": _SOURCE_ID,
+            "message_id": 7,
+            "route": "news",
+            "target": -2002,
+            "event": "_repost.skip",
+            "log_level": "warning",
+        },
+    ]
+
+    with pytest.raises(AuthKeyUnregistered):
         stopped.result()
 
 

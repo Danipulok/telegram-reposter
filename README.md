@@ -66,6 +66,7 @@ It logs these events to stderr, coloured in a terminal or when `FORCE_COLOR` is 
 - `_run.ready`: it started, with the number of chats each route reads.
 - `_repost.send`: a post went to a target.
 - `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out); the other targets still get it. This one also prints the traceback.
+- `_repost.skip`: Telegram ended the login, banned or deleted the account, refused a reconnect for good or no longer knows the login's key, so the post is not sent to this target or the ones after it, as every request would fail; it is stopping.
 - `parse_read_message.error`: a new post of a chat a route reads could not be read (Telegram refused, or timed out), so it is not sent. This one also prints the traceback.
 - `handle_updates.error`: `kurigram` asked Telegram about a batch of new posts and that request failed, so none of them is sent. It asks for each new post of a private chat or basic group, where any failed request logs this, and for the senders of a channel or supergroup post it does not know, whether a route reads that chat or not: there it sends the post anyway after a timeout, a lost connection or a refusal it expects (`CHANNEL_PRIVATE`, `PERSISTENT_TIMESTAMP_*`), and only another refusal logs this. This one also prints the traceback.
 - `CommittingStorage._committed.error`: the session file could not be written, on a full disk for one. Forwarding goes on, since it needs nothing new from the file; free the disk so the next write lands.
