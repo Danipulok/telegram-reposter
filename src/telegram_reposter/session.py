@@ -53,7 +53,7 @@ class CommittingStorage(SQLiteStorage):
         for path in self._files:
             path.chmod(_FILE_MODE)
 
-        # Python's default, `FULL`, syncs the disk at every commit, which takes milliseconds inside the event loop for
+        # SQLite's default, `FULL`, syncs the disk at every commit, which takes milliseconds inside the event loop for
         #  every update of every chat; in WAL mode `NORMAL` keeps a commit through a crash of the process.
         #  https://www.sqlite.org/pragma.html#pragma_synchronous
         self.conn.execute("PRAGMA synchronous = NORMAL")
