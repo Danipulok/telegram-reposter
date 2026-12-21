@@ -78,7 +78,7 @@ routes:
             "  - {name: art, sources: {chats: [-1003]}, targets: [-1004]}\n"
             "  - {name: news, sources: {chats: [-1005]}, targets: [-1006]}\n"
             "  - {name: art, sources: {chats: [-1007]}, targets: [-1008]}\n",
-            "route names repeat: ['art', 'news']",
+            "route names repeat: art, news",
             id="repeated-name",
         ),
         pytest.param(
@@ -98,7 +98,7 @@ routes:
             "session: main\nroutes:\n"
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002]}\n"
             "  - {name: news, sources: {chats: [-1003]}, targets: [-1001]}\n",
-            "route names repeat: ['news']\n{path}: route 'news' reads -1001, which route 'news' sends to",
+            "route names repeat: news\n{path}: route 'news' reads -1001, which route 'news' sends to",
             id="repeated-name-and-reads-a-target",
         ),
         pytest.param(

@@ -113,8 +113,9 @@ class Config(_StrictModel):
             if chat in sender.targets
         ]
 
-        if repeated := _repeated([route.name for route in self.routes]):
-            problems.insert(0, f"route names repeat: {repeated}")
+        names = [route.name for route in self.routes]
+        if repeated := sorted({name for name in names if names.count(name) > 1}):
+            problems.insert(0, f"route names repeat: {', '.join(repeated)}")
 
         # One line each: `load_config` splits the message into lines.
         if problems:
@@ -170,10 +171,6 @@ _Loader.add_implicit_resolver(
     re.compile(r"^[-+]?(?:0|[1-9][0-9_]*)$"),
     list("-+0123456789"),
 )
-
-
-def _repeated[ItemT: (int, str)](items: Sequence[ItemT]) -> list[ItemT]:
-    return sorted({item for item in items if items.count(item) > 1})
 
 
 def load_config(path: Path) -> Config:
