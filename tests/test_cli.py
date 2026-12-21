@@ -29,6 +29,7 @@ from pyrogram.errors import (
 )
 from pyrogram.handlers import MessageHandler
 from pyrogram.session import Session
+from pyrogram.session.session import AuthKeyNotFound
 from structlog.testing import capture_logs
 
 from telegram_reposter import cli, sources
@@ -119,6 +120,8 @@ def _client() -> MagicMock:
 
     # `Client` sets its session once connected, so the spec has none.
     client.session = MagicMock(spec=Session)
+    # `Session` sets its reader once started, so the spec has none.
+    client.session.recv_task = MagicMock(spec=asyncio.Task)
     return client
 
 
@@ -434,6 +437,134 @@ def test_a_reconnect_that_fails_for_good_stops_with_one_line(
     assert cancelled == [True]
     # The error went to the run, not to asyncio's "Task exception was never retrieved".
     assert reconnects[0].result() is None
+
+
+def _read_with(
+    client: MagicMock,
+    *,
+    errors: list[Exception | None],
+) -> list[asyncio.Task[None]]:
+    """Have `client`'s session start a reader as it starts, as `kurigram` does; the list gets every reader.
+
+    Each reader ends on the next of `errors`, or reads on for `None`.
+    """
+    readers: list[asyncio.Task[None]] = []
+
+    async def read() -> None:
+        if (error := errors.pop(0)) is not None:
+            raise error
+
+        await asyncio.Event().wait()
+
+    async def start() -> MagicMock:
+        client.session.recv_task = asyncio.create_task(client.session.recv_worker())
+        readers.append(client.session.recv_task)
+        return client
+
+    client.session.recv_worker = read
+    client.__aenter__.side_effect = start
+    return readers
+
+
+def _reconnect(
+    client: MagicMock,
+    *,
+    readers: list[asyncio.Task[None]],
+) -> None:
+    """Start the reader of a reconnect in a task nobody awaits, as `kurigram` does."""
+    readers.append(asyncio.create_task(client.session.recv_worker()))
+
+
+@pytest.mark.parametrize(
+    "errors",
+    [
+        pytest.param([AuthKeyNotFound(), None], id="reader-of-the-start"),
+        pytest.param([None, AuthKeyNotFound()], id="reader-of-a-reconnect"),
+    ],
+)
+def test_a_key_telegram_no_longer_knows_stops_with_the_session_file_line(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    *,
+    errors: list[Exception | None],
+) -> None:
+    client = _client()
+    readers = _read_with(
+        client,
+        errors=errors,
+    )
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    # `pyrogram.idle` returns once cancelled, and a run left waiting ends on the timeout instead.
+    cancelled: list[bool] = []
+
+    async def reconnect_then_idle() -> None:
+        _reconnect(
+            client,
+            readers=readers,
+        )
+
+        try:
+            async with asyncio.timeout(5):
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+
+    monkeypatch.setattr(pyrogram, "idle", reconnect_then_idle)
+
+    with capture_logs(), pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        f"telegram-reposter: {tmp_path / 'account.session'}: Telegram no longer knows this login"
+        " (transport error -404); delete this file and run it once in a terminal to log in again"
+    )
+    assert cancelled == [True]
+    # A reader still running is cancelled as the loop closes, and its callback must not fail then.
+    assert [record.getMessage() for record in caplog.records if record.name == "asyncio"] == []
+
+
+def test_a_reader_that_ends_on_another_error_is_left_to_kurigram(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    client = _client()
+    readers = _read_with(
+        client,
+        errors=[RuntimeError(), RuntimeError()],
+    )
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    async def idle_until_the_readers_end() -> None:
+        _reconnect(
+            client,
+            readers=readers,
+        )
+        await asyncio.wait(readers)
+        # A task's done callbacks run on the next turn of the loop.
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(pyrogram, "idle", idle_until_the_readers_end)
+
+    with capture_logs():
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert [type(reader.exception()) for reader in readers] == [RuntimeError, RuntimeError]
 
 
 def test_a_reconnect_that_fails_for_good_before_the_run_is_ready_stops_with_its_own_line(

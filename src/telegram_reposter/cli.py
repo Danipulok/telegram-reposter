@@ -22,6 +22,7 @@ from pyrogram.errors import (
     SessionExpired,
     SessionRevoked,
 )
+from pyrogram.session.session import AuthKeyNotFound
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
@@ -237,6 +238,9 @@ async def _start(
     except _LOGIN_ENDED as er:
         msg = f"{session_file}: Telegram ended this login ({er.ID}); {_LOG_IN_AGAIN}"
         raise ConfigError(msg) from er
+    except AuthKeyNotFound as er:
+        msg = f"{session_file}: Telegram no longer knows this login (transport error -404); {_LOG_IN_AGAIN}"
+        raise ConfigError(msg) from er
     except sqlite3.Error as er:
         msg = f"{session_file}: {er}{_session_hint(er)}"
         raise ConfigError(msg) from er
@@ -247,7 +251,7 @@ async def _run(
     *,
     routes: Sequence[Route],
 ) -> None:
-    """Forward the posts `routes` read until Ctrl+C, an ended login or a reconnect refused for good."""
+    """Forward the posts `routes` read until Ctrl+C, an ended login, a lost login key or a refused reconnect."""
     stopped: asyncio.Future[None] = asyncio.get_running_loop().create_future()
 
     try:
@@ -265,6 +269,11 @@ async def _run(
                 client.session,  # type: ignore[arg-type]
                 stopped=stopped,
             )
+            _end_on_lost_key(
+                client.session,  # type: ignore[arg-type]
+                stopped=stopped,
+            )
+
             resolved_routes = await resolve_routes(client, routes=routes)
             add_reposting(
                 client,
@@ -338,6 +347,37 @@ def _end_on_failed_restart(
 
     # The session calls `restart` through itself, so the one on the session is what runs.
     session.restart = restart  # type: ignore[method-assign]
+
+
+def _end_on_lost_key(
+    session: Session,
+    *,
+    stopped: asyncio.Future[None],
+) -> None:
+    """Have `session` set the `AuthKeyNotFound` that ends its reading of Telegram's answers on `stopped`."""
+    kurigram_recv_worker = session.recv_worker
+
+    # Telegram answers a login whose key it no longer has with transport error -404, on which `kurigram`'s reader
+    #  ends in a task nobody awaits. The run then stayed up forwarding nothing: every request timed out, and each
+    #  reconnect met the same answer. Telethon stops for good on it.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L613-L627
+    #  https://github.com/LonamiWebs/Telethon/blob/dab6bc4d4fc0c7815f6f19c6f643d9f75d2d930c/telethon/network/mtprotosender.py#L549-L551
+    async def recv_worker() -> None:
+        try:
+            # `kurigram` leaves `recv_worker` unannotated.
+            await kurigram_recv_worker()  # type: ignore[no-untyped-call]
+        except AuthKeyNotFound as er:
+            end_run(stopped, error=er)
+
+    def reader_ended(reader: asyncio.Task[None]) -> None:
+        if not reader.cancelled() and isinstance(error := reader.exception(), AuthKeyNotFound):
+            end_run(stopped, error=error)
+
+    # The reader running now started with the session, before this, so it is `kurigram`'s own; each reconnect
+    #  starts the one on the session. `kurigram` types the reader as optional, while a started session has one.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L240
+    session.recv_task.add_done_callback(reader_ended)  # type: ignore[union-attr]
+    session.recv_worker = recv_worker  # type: ignore[method-assign]
 
 
 def _session_hint(error: sqlite3.Error) -> str:
