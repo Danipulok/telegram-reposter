@@ -188,6 +188,26 @@ async def test_only_a_message_of_a_read_chat_is_parsed(
     assert parse_message.await_count == (len(Dispatcher.NEW_MESSAGE_UPDATES) if parsed else 0)
 
 
+async def test_an_ephemeral_message_of_a_read_chat_is_not_parsed(client: MagicMock) -> None:
+    parse_message = client.dispatcher.update_parsers[raw.types.UpdateNewMessage]
+    _handler(client, routes=[_READ_CHANNEL])
+    update = raw.types.UpdateNewEphemeralMessage(
+        message=raw.types.EphemeralMessage(
+            id=31,
+            from_id=raw.types.PeerUser(user_id=5),
+            receiver_id=1,
+            date=0,
+            message="",
+            peer_id=raw.types.PeerChannel(channel_id=1),
+        ),
+    )
+
+    result = await client.dispatcher.update_parsers[raw.types.UpdateNewEphemeralMessage](update, {}, {})
+
+    assert result == (None, type(None))
+    parse_message.assert_not_awaited()
+
+
 async def test_the_dispatcher_of_a_real_client_skips_an_unread_chat() -> None:
     # The other tests set the parsers themselves, so a `kurigram` that keys them another way would pass them.
     client = pyrogram.Client(

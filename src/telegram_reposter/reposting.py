@@ -179,6 +179,11 @@ def _parse_only_read(
         chats: dict[int, raw.base.Chat],
         /,
     ) -> tuple[types.Message | None, type]:
+        # A bot's ephemeral message, which only this account sees, has no id to forward: `kurigram` gives it `0`.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/message.py#L2307-L2309
+        if isinstance(update, raw.types.UpdateNewEphemeralMessage):
+            return None, type(None)
+
         message = update.message
         peer = message.peer_id
         if peer is None or (chat_id := utils.get_peer_id(peer)) not in read:
