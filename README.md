@@ -15,11 +15,13 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 
 ## Install
 
-You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`git`](https://git-scm.com/downloads), which `uv` uses to fetch the code.
 
 ```sh
 uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Danipulok/telegram-reposter
 ```
+
+To update it to the newest version, run `uv tool upgrade telegram-reposter`; to remove it, run `uv tool uninstall telegram-reposter`. Neither touches your config or session file.
 
 ## Set up
 
