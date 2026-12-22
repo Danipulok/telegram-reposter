@@ -158,5 +158,5 @@ async def test_a_folder_picking_chats_by_a_rule_is_refused(
     folder = _folder("News")
     setattr(folder, flag, True)
 
-    with pytest.raises(ConfigError, match=re.escape(f"picks chats by rules [{rule!r}]")):
+    with pytest.raises(ConfigError, match=re.escape(f"picks chats by these rules: {rule};")):
         await read_folder_chats(_client([folder]), names={"News"})

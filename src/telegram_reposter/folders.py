@@ -80,7 +80,10 @@ def _peers(folder: _FolderType) -> list[raw.base.InputPeer]:
         }
 
         if used := [rule for rule, enabled in rules.items() if enabled]:
-            msg: str = f"folder {folder.title.text!r} picks chats by rules {used}; add its chats one by one instead"
+            msg: str = (
+                f"folder {folder.title.text!r} picks chats by these rules: {', '.join(used)};"
+                " add its chats one by one instead"
+            )
             raise ConfigError(msg)
 
     return [*folder.pinned_peers, *folder.include_peers]
