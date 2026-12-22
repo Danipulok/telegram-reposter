@@ -1,5 +1,6 @@
 """Each new post of a chat a route reads, sent to every target of that route."""
 
+import asyncio
 from collections import deque
 from typing import TYPE_CHECKING, Final
 
@@ -66,10 +67,32 @@ def add_reposting(
             return
 
         handled.append(key)
+
+        message_ids: list[int] = [message.id]
+        if message.media_group_id is not None:
+            try:
+                message_ids = await _album_ids(
+                    client,
+                    chat_id=chat_id,
+                    message_id=message.id,
+                )
+
+            # The album's next item reads it again.
+            except REQUEST_ERRORS:
+                _logger.exception(
+                    "_repost.error",
+                    chat_id=chat_id,
+                    message_ids=[message.id],
+                )
+
+                return
+
+            handled.extend((chat_id, message_id) for message_id in message_ids)
+
         await _repost(
             client,
             chat_id=chat_id,
-            message_id=message.id,
+            message_ids=message_ids,
             routes=routes,
         )
 
@@ -81,16 +104,33 @@ def add_reposting(
     )
 
 
-async def _repost(
+async def _album_ids(
     client: pyrogram.Client,
     *,
     chat_id: ChatIdType,
     message_id: int,
+) -> list[int]:
+    # `get_messages` waits out a flood wait of any length, which would stop every chat on the one worker.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/messages/get_messages.py#L242
+    async with asyncio.timeout(client.sleep_threshold):
+        album = await client.get_media_group(
+            chat_id=chat_id,
+            message_id=message_id,
+        )
+
+    return [item.id for item in album]
+
+
+async def _repost(
+    client: pyrogram.Client,
+    *,
+    chat_id: ChatIdType,
+    message_ids: Sequence[int],
     routes: Sequence[ResolvedRoute],
 ) -> None:
     log = _logger.bind(
         chat_id=chat_id,
-        message_id=message_id,
+        message_ids=message_ids,
     )
 
     # Two routes reading one chat may share a target, which still gets the post once.
@@ -113,7 +153,7 @@ async def _repost(
                 await client.forward_messages(
                     chat_id=target,
                     from_chat_id=chat_id,
-                    message_ids=message_id,
+                    message_ids=message_ids,
                 )
 
             # One target refusing or timing out leaves the rest of the targets still to be served.
