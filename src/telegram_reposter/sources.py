@@ -65,8 +65,8 @@ async def resolve_routes(
 
     if empty := [resolved_route.route.name for resolved_route in resolved if not resolved_route.chats]:
         msg = "\n".join(
-            f"route {name!r} has nothing to read: every chat in its folders is a target, one the account left,"
-            " or one that restricts forwarding"
+            f"route {name!r} has nothing to read: it lists no chat or folder, or every chat it lists is a target,"
+            " one the account left, or one that restricts forwarding"
             for name in empty
         )
         raise ConfigError(msg)

@@ -10,7 +10,8 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 - Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
 - An album arrives as separate messages, one per photo.
 - It only forwards, so each post keeps its "Forwarded from" header.
-- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`, or a target group's slow mode), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
+- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
+- A target group in slow mode misses every post that comes before its wait ends, and `_repost.error` is logged.
 
 ## Install
 
@@ -37,18 +38,20 @@ uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Da
    curl -o ~/reposter/config.yaml https://raw.githubusercontent.com/Danipulok/telegram-reposter/main/config.example.yaml
    ```
 
-   - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config, readable only by you on Linux and macOS. Keep that file private: it is your logged-in account.
-   - `routes`: each route has a `name`, `sources` and `targets`. The `name` is your label for the route, shown in the logs; each route needs its own.
+   - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
+   - `routes`: each route has a `name`, `sources` and `targets`. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to.
 
-   Put a name in quotes unless it is plain words (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as a number, a yes or no, or nothing otherwise.
+   Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 
-   A chat is never both read and sent to: a chat that is a target of any route cannot be in `sources.chats`, and a folder chat that is a target is skipped. Two routes reading one chat and sharing a target send it the post once. The copy Telegram makes of a channel post in the channel's discussion group is not sent: read the channel itself for its posts.
+   Put a name in quotes when it looks like a number, a yes or no, or nothing (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as one of those, not as text.
+
+   A chat is never both read and sent to: a source chat that is also a target of any route is skipped. Two routes reading one chat and sharing a target send it the post once. The copy Telegram makes of a channel post in the channel's discussion group is not sent: read the channel itself for its posts.
 
    A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`.
 
-   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `_repost.error`.
+   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its chats are all targets or its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `_repost.error`.
 
 ## Run
 
@@ -58,15 +61,13 @@ telegram-reposter run ~/reposter/config.yaml
 
 The first start prints the banner of `kurigram`, the Telegram library it uses, then asks for your phone number (`Enter phone number or bot token:`; type it as `+` and the country code, never a bot token, then `y` to confirm it), the login code Telegram sends you, an email and the code sent to it if Telegram asks for one, and your two-step verification password if you set one, so run it once in a terminal; Ctrl+C at one of these prompts takes effect after Enter. Later starts reuse the session file and need no terminal.
 
-It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: nothing stops a second one on the same file, and the two would share one login.
+It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
 
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
 - `_run.ready`: it started, with the number of chats each route reads.
 - `_repost.send`: a post went to a target.
 - `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out); the other targets still get it. This one also prints the traceback.
-- `CommittingStorage._committed.error`: the session file could not be written, on a full disk for one. Forwarding goes on, since it needs nothing new from the file; free the disk so the next write lands.
-- `on_message.upgrade`: Telegram moved a group a route reads into a new supergroup, with a new id. Nothing more is sent from it until you put the new id in the config and restart.
 
 ## Develop
 
