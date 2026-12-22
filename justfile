@@ -3,7 +3,7 @@ set shell := ["bash", "-uc"]
 export UV_NO_SYNC := if env("CI", "") != "" { "true" } else { "false" }
 export UV_LOCKED := if env("CI", "") != "" { "true" } else { "false" }
 
-code_dirs := "src tests"
+code_dirs := "src tests benchmarks"
 
 [doc("Show the recipes")]
 default:
@@ -20,14 +20,19 @@ install-lint:
     uv sync --only-group lint
 
 [group("setup")]
-[doc("Install what the typecheck job needs: the project and the test tree's imports")]
+[doc("Install what the typecheck job needs: the project and the imports of the tests and benchmarks")]
 install-typecheck:
-    uv sync --no-default-groups --group typecheck --group tests
+    uv sync --no-default-groups --group typecheck --group benchmarks
 
 [group("setup")]
 [doc("Install only what the test job needs")]
 install-tests:
     uv sync --no-default-groups --group tests
+
+[group("setup")]
+[doc("Install only what the benchmark job needs")]
+install-benchmarks:
+    uv sync --no-default-groups --group benchmarks
 
 [group("setup")]
 [doc("Re-lock dependencies")]
@@ -62,3 +67,9 @@ ci: lint typecheck test
 [positional-arguments]
 test *args:
     uv run pytest "$@"
+
+# Locally this measures the wall clock; in CI, `CodSpeedHQ/action` runs it and counts instructions.
+[group("test")]
+[doc("Run the benchmarks of `benchmarks/`")]
+bench:
+    uv run pytest --codspeed benchmarks

@@ -51,6 +51,7 @@ dev = [
     { include-group = "lint" },
     { include-group = "typecheck" },
     { include-group = "tests" },
+    { include-group = "benchmarks" },
 ]
 lint = [
     "codespell>=2.4.3",
@@ -64,6 +65,10 @@ tests = [
     "inline-snapshot>=0.36.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1",
+]
+benchmarks = [
+    { include-group = "tests" },
+    "pytest-codspeed>=5.1.0",
 ]
 
 [build-system]
@@ -107,7 +112,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = [
+"{tests,benchmarks}/**" = [
     "S101",     # `assert` is pytest's mechanism
     "PLR2004",  # Expected values are inline literals
     "PLR0917",  # pytest passes fixtures and parametrize arguments by keyword

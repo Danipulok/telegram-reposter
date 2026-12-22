@@ -1,0 +1,43 @@
+name: CodSpeed
+
+# Reports how each pull request changes the speed of `benchmarks/`; not a required check, so it never blocks a merge.
+on:
+  push:
+    branches: [main]
+
+  pull_request:
+
+  # CodSpeed starts it to measure older commits of `main` for a first baseline.
+  #  https://docs.codspeed.io/integrations/ci/github-actions
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # CodSpeed's tracing needs a Python from `setup-python`, not one `uv` downloads.
+      #  https://codspeed.io/docs/benchmarks/python.md
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - uses: ./.github/actions/setup-just
+      - run: just install-benchmarks
+
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+        with:
+          mode: simulation
+          run: just bench
