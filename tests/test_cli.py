@@ -369,7 +369,7 @@ from https://my.telegram.org/apps.
 def test_a_config_error_is_one_line_per_problem(tmp_path: Path) -> None:
     config: Path = tmp_path / "config.yaml"
     config.write_text(
-        "session: main\nroutes:\n  - {name: '', sources: {chats: [-1001]}, targets: [0]}\n",
+        "session: main\nroutes:\n  - {sources: {chats: [-1001]}, targets: [news]}\n",
         encoding="utf-8",
     )
 
@@ -380,6 +380,7 @@ def test_a_config_error_is_one_line_per_problem(tmp_path: Path) -> None:
         )
 
     assert raised.value.code == (
-        f"telegram-reposter: {config}: route 1: name: String should have at least 1 character\n"
-        f"telegram-reposter: {config}: route 1: targets.1: 0 is not a chat id"
+        f"telegram-reposter: {config}: routes.1.name: Field required\n"
+        f"telegram-reposter: {config}: routes.1.targets.1: Input should be a valid integer,"
+        " unable to parse string as an integer"
     )

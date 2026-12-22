@@ -178,9 +178,24 @@ async def test_a_route_whose_folders_hold_only_targets_is_refused(monkeypatch: p
 
     assert (
         str(raised.value)
-        == "route 'art' has nothing to read: every chat in its folders is a target, one the account left,"
-        " or one that restricts forwarding"
+        == "route 'art' has nothing to read: it lists no chat or folder, or every chat it lists is a target,"
+        " one the account left, or one that restricts forwarding"
     )
+
+
+async def test_a_source_chat_that_a_route_sends_to_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sources, "read_folder_chats", _no_folders)
+    echo = Route(
+        name="echo",
+        sources=Sources(chats=frozenset({-1001, -1002})),
+        targets=(-1003,),
+    )
+
+    account = _Account(member={-1001, -1002, -1003})
+
+    resolved = await resolve_routes(account.client, routes=[_NEWS, echo])
+
+    assert [route.chats for route in resolved] == [frozenset({-1001}), frozenset({-1001})]
 
 
 @pytest.mark.parametrize(
@@ -236,7 +251,7 @@ async def test_every_route_that_reads_no_chat_is_named(monkeypatch: pytest.Monke
         await resolve_routes(account.client, routes=routes)
 
     assert str(raised.value).splitlines() == [
-        f"route {name!r} has nothing to read: every chat in its folders is a target, one the account left,"
-        " or one that restricts forwarding"
+        f"route {name!r} has nothing to read: it lists no chat or folder, or every chat it lists is a target,"
+        " one the account left, or one that restricts forwarding"
         for name in ("art", "music")
     ]

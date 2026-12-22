@@ -39,17 +39,19 @@ uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Da
    ```
 
    - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
-   - `routes`: each route has a `name`, `sources` and `targets`. The `name` is your label for the route, shown in the logs; each route needs its own.
+   - `routes`: each route has a `name`, `sources` and `targets`. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to.
 
-   Put a name in quotes unless it is plain words (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as a number, a yes or no, or nothing otherwise.
+   Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 
-   A chat is never both read and sent to: a chat that is a target of any route cannot be in `sources.chats`, and a folder chat that is a target is skipped. Two routes reading one chat and sharing a target send it the post once. The copy Telegram makes of a channel post in the channel's discussion group is not sent: read the channel itself for its posts.
+   Put a name in quotes when it looks like a number, a yes or no, or nothing (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as one of those, not as text.
+
+   A chat is never both read and sent to: a source chat that is also a target of any route is skipped. Two routes reading one chat and sharing a target send it the post once. The copy Telegram makes of a channel post in the channel's discussion group is not sent: read the channel itself for its posts.
 
    A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`.
 
-   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `_repost.error`.
+   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its chats are all targets or its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `_repost.error`.
 
 ## Run
 
