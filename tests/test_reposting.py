@@ -1,13 +1,12 @@
-import asyncio
 from collections import Counter
 from typing import Final
-from unittest.mock import AsyncMock, MagicMock, call
+from unittest.mock import MagicMock, call
 
 import pyrogram
 import pytest
 from inline_snapshot import snapshot
 from pyrogram import enums, types
-from pyrogram.errors import BadMsgNotification, ChatWriteForbidden, SlowmodeWait
+from pyrogram.errors import BadMsgNotification, ChatWriteForbidden
 from pyrogram.handlers import MessageHandler
 from structlog.testing import capture_logs
 
@@ -49,7 +48,6 @@ def _message(
     message_id: int = 7,
     service: enums.MessageServiceType | None = None,
     scheduled: bool = False,
-    migrate_to_chat_id: int | None = None,
 ) -> types.Message:
     return types.Message(
         id=message_id,
@@ -61,7 +59,6 @@ def _message(
         ),
         service=service,
         scheduled=scheduled,
-        migrate_to_chat_id=migrate_to_chat_id,
     )
 
 
@@ -197,25 +194,6 @@ async def test_a_message_handed_over_again_is_sent_once_while_remembered(client:
     assert sent.total() == 4 + 1 + 2 + 998
 
 
-async def test_a_target_in_slow_mode_gets_the_post_after_the_wait(
-    monkeypatch: pytest.MonkeyPatch,
-    client: MagicMock,
-) -> None:
-    sleep = AsyncMock()
-    monkeypatch.setattr(asyncio, "sleep", sleep)
-    handler = _handler(client, routes=[_NEWS])
-    client.forward_messages.side_effect = [SlowmodeWait(value="60"), None, None]
-
-    await handler.callback(client, _message(_SOURCE_ID))
-
-    sleep.assert_awaited_once_with(60)
-    assert client.forward_messages.await_args_list == [
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=7),
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=7),
-        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=7),
-    ]
-
-
 @pytest.mark.parametrize(
     ("message", "handled"),
     [
@@ -226,15 +204,6 @@ async def test_a_target_in_slow_mode_gets_the_post_after_the_wait(
             id="service-message",
         ),
         pytest.param(_message(_SOURCE_ID, scheduled=True), False, id="scheduled-post"),
-        pytest.param(
-            _message(
-                _SOURCE_ID,
-                service=enums.MessageServiceType.MIGRATE_TO_CHAT_ID,
-                migrate_to_chat_id=-1005,
-            ),
-            True,
-            id="group-upgraded",
-        ),
     ],
 )
 async def test_only_published_posts_are_handled(
@@ -257,19 +226,13 @@ async def test_only_published_posts_are_handled(
         pytest.param([ConnectionResetError(104, "Connection reset by peer")], id="connection-lost"),
         # `kurigram` leaves `BadMsgNotification` unannotated.
         pytest.param([BadMsgNotification(48)], id="not-taken"),  # type: ignore[no-untyped-call]
-        pytest.param([SlowmodeWait(value="61")], id="slow-mode-over-a-minute"),
-        # `kurigram` leaves the wait out of an error it cannot read one from.
-        pytest.param([SlowmodeWait()], id="slow-mode-with-no-wait"),
-        pytest.param([SlowmodeWait(value="60"), ChatWriteForbidden()], id="refused-after-slow-mode"),
     ],
 )
 async def test_a_failing_target_is_logged_and_the_next_one_still_served(
-    monkeypatch: pytest.MonkeyPatch,
     client: MagicMock,
     *,
     errors: list[Exception],
 ) -> None:
-    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     handler = _handler(client, routes=[_NEWS])
     client.forward_messages.side_effect = [*errors, None]
 
@@ -311,32 +274,6 @@ async def test_an_error_outside_a_request_is_not_swallowed(client: MagicMock) ->
     await handler.callback(client, _message(_SOURCE_ID))
 
     client.forward_messages.assert_awaited_once()
-
-
-async def test_a_read_group_upgraded_to_a_supergroup_is_logged(client: MagicMock) -> None:
-    handler = _handler(client, routes=[_NEWS])
-
-    with capture_logs() as logs:
-        await handler.callback(
-            client,
-            _message(
-                _SOURCE_ID,
-                service=enums.MessageServiceType.MIGRATE_TO_CHAT_ID,
-                migrate_to_chat_id=-1005,
-            ),
-        )
-
-    client.forward_messages.assert_not_awaited()
-    assert logs == snapshot(
-        [
-            {
-                "chat_id": -1001,
-                "new_chat_id": -1005,
-                "event": "on_message.upgrade",
-                "log_level": "warning",
-            }
-        ]
-    )
 
 
 async def test_a_target_of_two_routes_reading_one_chat_gets_the_post_once(client: MagicMock) -> None:

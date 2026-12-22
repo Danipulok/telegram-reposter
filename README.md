@@ -10,7 +10,8 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 - Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
 - An album arrives as separate messages, one per photo.
 - It only forwards, so each post keeps its "Forwarded from" header.
-- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`, or a target group's slow mode), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
+- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
+- A target group in slow mode misses every post that comes before its wait ends, and `_repost.error` is logged.
 
 ## Install
 
@@ -66,7 +67,6 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 - `_repost.send`: a post went to a target.
 - `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out); the other targets still get it. This one also prints the traceback.
 - `CommittingStorage._committed.error`: the session file could not be written, on a full disk for one. Forwarding goes on, since it needs nothing new from the file; free the disk so the next write lands.
-- `on_message.upgrade`: Telegram moved a group a route reads into a new supergroup, with a new id. Nothing more is sent from it until you put the new id in the config and restart.
 
 ## Develop
 
