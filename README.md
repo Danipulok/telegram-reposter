@@ -79,6 +79,8 @@ just install
 just ci
 ```
 
+`just bench` measures how long the reposter's own code takes over one new post, without the network. On every pull request [CodSpeed](https://codspeed.io) runs the same measurements and reports how much faster or slower it got.
+
 ## License
 
 Copyright (c) 2026-present Danipulok.
