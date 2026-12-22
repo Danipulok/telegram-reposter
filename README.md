@@ -8,7 +8,6 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 
 - Posts made while it is stopped are not sent later. It forwards from the moment it logs `_run.ready`.
 - Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
-- An album arrives as separate messages, one per photo.
 - It only forwards, so each post keeps its "Forwarded from" header.
 - When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
 - A target group in slow mode misses every post that comes before its wait ends, and `_repost.error` is logged.
@@ -68,8 +67,8 @@ It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager do
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
 - `_run.ready`: it started, with the number of chats each route reads.
-- `_repost.send`: a post went to a target.
-- `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out); the other targets still get it. This one also prints the traceback.
+- `_repost.send`: a post went to a target; an album is one post, so it logs one line.
+- `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out), and the other targets still get it; or an album could not be read, and its next item tries again. This one also prints the traceback.
 
 ## Develop
 

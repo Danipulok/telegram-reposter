@@ -176,7 +176,7 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     client.forward_messages.assert_awaited_once_with(
         chat_id=-1003,
         from_chat_id=-1002,
-        message_ids=7,
+        message_ids=[7],
     )
 
 

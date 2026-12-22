@@ -1,3 +1,4 @@
+import asyncio
 from collections import Counter
 from typing import Final
 from unittest.mock import MagicMock, call
@@ -46,6 +47,7 @@ def _message(
     chat_id: int | None,
     *,
     message_id: int = 7,
+    media_group_id: int | None = None,
     service: enums.MessageServiceType | None = None,
     scheduled: bool = False,
 ) -> types.Message:
@@ -57,6 +59,7 @@ def _message(
             id=chat_id,
             type=enums.ChatType.CHANNEL,
         ),
+        media_group_id=media_group_id,
         service=service,
         scheduled=scheduled,
     )
@@ -64,7 +67,9 @@ def _message(
 
 @pytest.fixture
 def client() -> MagicMock:
-    return MagicMock(spec=pyrogram.Client)
+    double = MagicMock(spec=pyrogram.Client)
+    double.sleep_threshold = 60
+    return double
 
 
 def _handler(
@@ -95,9 +100,9 @@ async def test_a_new_post_goes_to_every_target_of_every_route_reading_its_chat(c
     await handler.callback(client, _message(_SOURCE_ID))
 
     assert client.forward_messages.await_args_list == [
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=7),
-        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=7),
-        call(chat_id=-2004, from_chat_id=_SOURCE_ID, message_ids=7),
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7]),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7]),
+        call(chat_id=-2004, from_chat_id=_SOURCE_ID, message_ids=[7]),
     ]
 
 
@@ -149,8 +154,9 @@ async def test_a_channel_post_copied_into_its_discussion_group_is_not_sent(
 def _sent(client: MagicMock) -> Counter[tuple[ChatIdType, int]]:
     """How many times each `(chat id, message id)` was forwarded."""
     return Counter(
-        (sent_call.kwargs["from_chat_id"], sent_call.kwargs["message_ids"])
+        (sent_call.kwargs["from_chat_id"], message_id)
         for sent_call in client.forward_messages.await_args_list
+        for message_id in sent_call.kwargs["message_ids"]
     )
 
 
@@ -244,7 +250,7 @@ async def test_a_failing_target_is_logged_and_the_next_one_still_served(
         [
             {
                 "chat_id": -1001,
-                "message_id": 7,
+                "message_ids": [7],
                 "route": "news",
                 "target": -2001,
                 "exc_info": True,
@@ -253,7 +259,7 @@ async def test_a_failing_target_is_logged_and_the_next_one_still_served(
             },
             {
                 "chat_id": -1001,
-                "message_id": 7,
+                "message_ids": [7],
                 "route": "news",
                 "target": -2002,
                 "event": "_repost.send",
@@ -287,7 +293,119 @@ async def test_a_target_of_two_routes_reading_one_chat_gets_the_post_once(client
     await handler.callback(client, _message(_SOURCE_ID))
 
     assert client.forward_messages.await_args_list == [
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=7),
-        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=7),
-        call(chat_id=-2003, from_chat_id=_SOURCE_ID, message_ids=7),
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7]),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7]),
+        call(chat_id=-2003, from_chat_id=_SOURCE_ID, message_ids=[7]),
     ]
+
+
+def _albums(
+    client: MagicMock,
+    *,
+    albums: dict[int, list[int]],
+) -> dict[int, types.Message]:
+    """The items of each album by id, with `get_media_group` answering for any of them."""
+    items: dict[int, types.Message] = {
+        message_id: _message(
+            _SOURCE_ID,
+            message_id=message_id,
+            media_group_id=album,
+        )
+        for album, message_ids in albums.items()
+        for message_id in message_ids
+    }
+
+    async def get_media_group(
+        *,
+        chat_id: int,
+        message_id: int,
+    ) -> list[types.Message]:
+        assert chat_id == _SOURCE_ID
+
+        album = items[message_id].media_group_id
+        return [item for item in items.values() if item.media_group_id == album]
+
+    client.get_media_group.side_effect = get_media_group
+    return items
+
+
+async def test_an_album_goes_to_every_target_in_one_forward_before_the_next_post(client: MagicMock) -> None:
+    handler = _handler(client, routes=[_NEWS])
+    items = _albums(client, albums={1: [7, 8, 9]})
+
+    for message in [items[7], items[8], items[9], _message(_SOURCE_ID, message_id=10)]:
+        await handler.callback(client, message)
+
+    assert client.forward_messages.await_args_list == [
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7, 8, 9]),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7, 8, 9]),
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[10]),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[10]),
+    ]
+
+    client.get_media_group.assert_awaited_once_with(
+        chat_id=_SOURCE_ID,
+        message_id=7,
+    )
+
+
+async def test_two_albums_whose_items_interleave_stay_apart(client: MagicMock) -> None:
+    handler = _handler(client, routes=[_NEWS])
+    items = _albums(client, albums={1: [7, 9], 2: [8, 10]})
+
+    for message_id in [7, 8, 9, 10]:
+        await handler.callback(client, items[message_id])
+
+    assert [sent.kwargs["message_ids"] for sent in client.forward_messages.await_args_list] == [
+        [7, 9],
+        [7, 9],
+        [8, 10],
+        [8, 10],
+    ]
+
+
+async def test_an_album_whose_read_fails_is_read_again_at_its_next_item(client: MagicMock) -> None:
+    handler = _handler(client, routes=[_NEWS])
+    items = _albums(client, albums={1: [7, 8, 9]})
+    client.get_media_group.side_effect = [TimeoutError("Request timed out"), [items[7], items[8], items[9]]]
+
+    with capture_logs() as logs:
+        for message_id in [7, 8, 9]:
+            await handler.callback(client, items[message_id])
+
+    assert logs[0] == snapshot(
+        {
+            "chat_id": -1001,
+            "message_ids": [7],
+            "exc_info": True,
+            "event": "_repost.error",
+            "log_level": "error",
+        }
+    )
+
+    assert _sent(client) == {(_SOURCE_ID, 7): 2, (_SOURCE_ID, 8): 2, (_SOURCE_ID, 9): 2}
+
+
+async def test_an_album_read_that_does_not_return_is_cut_at_the_flood_wait_limit(client: MagicMock) -> None:
+    handler = _handler(client, routes=[_NEWS])
+    items = _albums(client, albums={1: [7, 8]})
+    client.sleep_threshold = 0.01
+
+    async def never_returns(
+        *,
+        chat_id: int,
+        message_id: int,
+    ) -> list[types.Message]:
+        assert (chat_id, message_id) == (_SOURCE_ID, 7)
+
+        await asyncio.Event().wait()
+        return []
+
+    client.get_media_group.side_effect = never_returns
+
+    with capture_logs() as logs:
+        async with asyncio.timeout(1):
+            await handler.callback(client, items[7])
+
+    assert [log["event"] for log in logs] == ["_repost.error"]
+    client.forward_messages.assert_not_awaited()
