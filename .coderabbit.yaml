@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# A key left out keeps CodeRabbit's default, with `AGENTS.md` as the review guideline.
+#  https://docs.coderabbit.ai/reference/configuration
+reviews:
+  # Only the most important findings: a rare case gets declined anyway, as `AGENTS.md` says.
+  profile: quiet
+
+  # The summary goes into CodeRabbit's own comment, so the PR description stays as written.
+  high_level_summary_in_walkthrough: true
+  auto_review:
+    # A PR stacked on another PR's branch is reviewed too, not only one into `main`.
+    base_branches:
+      - ".*"
