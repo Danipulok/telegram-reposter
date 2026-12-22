@@ -98,7 +98,10 @@ def command(
     try:
         api_id = int(environment[_API_ID_VARIABLE])
     except ValueError:
-        sys.exit(f"telegram-reposter: {_API_ID_VARIABLE} is the number your app has at https://my.telegram.org/apps")
+        sys.exit(
+            f"telegram-reposter: {_API_ID_VARIABLE} is {environment[_API_ID_VARIABLE]!r}, not a number:"
+            " copy the api_id of your app from https://my.telegram.org/apps"
+        )
 
     app = TelegramApp(
         api_id=api_id,

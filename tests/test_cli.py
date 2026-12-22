@@ -61,7 +61,10 @@ def test_run_needs_the_app_from_the_environment(
 def test_run_needs_a_numeric_api_id(tmp_path: Path) -> None:
     environment = {**_ENVIRONMENT, "TELEGRAM_API_ID": "your api_id"}
 
-    with pytest.raises(SystemExit, match=r"^telegram-reposter: TELEGRAM_API_ID is the number your app has"):
+    with pytest.raises(
+        SystemExit,
+        match=r"^telegram-reposter: TELEGRAM_API_ID is 'your api_id', not a number: copy the api_id of your app",
+    ):
         cli.command(
             ["run", str(tmp_path / "config.yaml")],
             environment=environment,
