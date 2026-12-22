@@ -1,7 +1,8 @@
 from pathlib import Path
 
+from pyrogram.storage import SQLiteStorage
+
 from telegram_reposter.client import TelegramApp, build_client
-from telegram_reposter.session import CommittingStorage
 
 
 def test_the_client_logs_in_with_its_session_file_in_the_workdir(tmp_path: Path) -> None:
@@ -16,7 +17,7 @@ def test_the_client_logs_in_with_its_session_file_in_the_workdir(tmp_path: Path)
 
     storage = client.storage
 
-    assert isinstance(storage, CommittingStorage)
+    assert isinstance(storage, SQLiteStorage)
     assert {
         "api_id": client.api_id,
         "api_hash": client.api_hash,

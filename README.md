@@ -38,7 +38,7 @@ uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Da
    curl -o ~/reposter/config.yaml https://raw.githubusercontent.com/Danipulok/telegram-reposter/main/config.example.yaml
    ```
 
-   - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config, readable only by you on Linux and macOS. Keep that file private: it is your logged-in account.
+   - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
    - `routes`: each route has a `name`, `sources` and `targets`. The `name` is your label for the route, shown in the logs; each route needs its own.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to.
@@ -59,14 +59,13 @@ telegram-reposter run ~/reposter/config.yaml
 
 The first start prints the banner of `kurigram`, the Telegram library it uses, then asks for your phone number (`Enter phone number or bot token:`; type it as `+` and the country code, never a bot token, then `y` to confirm it), the login code Telegram sends you, an email and the code sent to it if Telegram asks for one, and your two-step verification password if you set one, so run it once in a terminal; Ctrl+C at one of these prompts takes effect after Enter. Later starts reuse the session file and need no terminal.
 
-It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: nothing stops a second one on the same file, and the two would share one login.
+It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
 
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
 - `_run.ready`: it started, with the number of chats each route reads.
 - `_repost.send`: a post went to a target.
 - `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out); the other targets still get it. This one also prints the traceback.
-- `CommittingStorage._committed.error`: the session file could not be written, on a full disk for one. Forwarding goes on, since it needs nothing new from the file; free the disk so the next write lands.
 
 ## Develop
 

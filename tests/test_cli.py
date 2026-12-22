@@ -208,6 +208,7 @@ def test_main_reads_the_arguments_and_the_environment(
         monkeypatch.setenv(name, value)
 
     request.addfinalizer(structlog.reset_defaults)
+
     # pytest's own handler on the root logger would make `logging.basicConfig` do nothing.
     monkeypatch.setattr(logging.root, "handlers", [])
     monkeypatch.setattr(logging.root, "level", logging.root.level)
