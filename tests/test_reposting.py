@@ -11,7 +11,7 @@ from pyrogram.errors import BadMsgNotification, ChatWriteForbidden
 from pyrogram.handlers import MessageHandler
 from structlog.testing import capture_logs
 
-from telegram_reposter.config import Route, Sources
+from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
@@ -25,12 +25,14 @@ def _route(
     *,
     chats: frozenset[int],
     targets: tuple[int, ...],
+    mode: Mode = Mode.FORWARD,
 ) -> ResolvedRoute:
     return ResolvedRoute(
         route=Route(
             name=name,
             sources=Sources(chats=chats),
             targets=targets,
+            mode=mode,
         ),
         chats=chats,
     )
@@ -100,9 +102,35 @@ async def test_a_new_post_goes_to_every_target_of_every_route_reading_its_chat(c
     await handler.callback(client, _message(_SOURCE_ID))
 
     assert client.forward_messages.await_args_list == [
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7]),
-        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7]),
-        call(chat_id=-2004, from_chat_id=_SOURCE_ID, message_ids=[7]),
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=False),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=False),
+        call(chat_id=-2004, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=False),
+    ]
+
+
+async def test_a_copy_route_sends_the_post_without_its_author_and_logs_its_mode(client: MagicMock) -> None:
+    copy = _route(
+        "copy",
+        chats=frozenset({_SOURCE_ID}),
+        targets=(-2003,),
+        mode=Mode.COPY,
+    )
+
+    handler = _handler(client, routes=[_NEWS, copy])
+
+    with capture_logs() as logs:
+        await handler.callback(client, _message(_SOURCE_ID))
+
+    assert client.forward_messages.await_args_list == [
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=False),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=False),
+        call(chat_id=-2003, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=True),
+    ]
+
+    assert [(log["event"], log["target"], log["mode"]) for log in logs] == [
+        ("_repost.send", -2001, "forward"),
+        ("_repost.send", -2002, "forward"),
+        ("_repost.send", -2003, "copy"),
     ]
 
 
@@ -253,6 +281,7 @@ async def test_a_failing_target_is_logged_and_the_next_one_still_served(
                 "message_ids": [7],
                 "route": "news",
                 "target": -2001,
+                "mode": Mode.FORWARD,
                 "exc_info": True,
                 "event": "_repost.error",
                 "log_level": "error",
@@ -262,6 +291,7 @@ async def test_a_failing_target_is_logged_and_the_next_one_still_served(
                 "message_ids": [7],
                 "route": "news",
                 "target": -2002,
+                "mode": Mode.FORWARD,
                 "event": "_repost.send",
                 "log_level": "info",
             },
@@ -282,20 +312,23 @@ async def test_an_error_outside_a_request_is_not_swallowed(client: MagicMock) ->
     client.forward_messages.assert_awaited_once()
 
 
-async def test_a_target_of_two_routes_reading_one_chat_gets_the_post_once(client: MagicMock) -> None:
+async def test_a_target_of_two_routes_reading_one_chat_gets_the_post_once_the_first_route_s_way(
+    client: MagicMock,
+) -> None:
     shared = _route(
         "shared",
         chats=frozenset({_SOURCE_ID}),
         targets=(-2002, -2003),
+        mode=Mode.COPY,
     )
     handler = _handler(client, routes=[_NEWS, shared])
 
     await handler.callback(client, _message(_SOURCE_ID))
 
     assert client.forward_messages.await_args_list == [
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7]),
-        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7]),
-        call(chat_id=-2003, from_chat_id=_SOURCE_ID, message_ids=[7]),
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=False),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=False),
+        call(chat_id=-2003, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=True),
     ]
 
 
@@ -337,10 +370,10 @@ async def test_an_album_goes_to_every_target_in_one_forward_before_the_next_post
         await handler.callback(client, message)
 
     assert client.forward_messages.await_args_list == [
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7, 8, 9]),
-        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7, 8, 9]),
-        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[10]),
-        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[10]),
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[7, 8, 9], hide_sender_name=False),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7, 8, 9], hide_sender_name=False),
+        call(chat_id=-2001, from_chat_id=_SOURCE_ID, message_ids=[10], hide_sender_name=False),
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[10], hide_sender_name=False),
     ]
 
     client.get_media_group.assert_awaited_once_with(

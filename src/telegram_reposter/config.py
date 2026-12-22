@@ -1,5 +1,6 @@
 """The YAML config: one account and the routes it serves."""
 
+from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, override
 
 import yaml
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
 __all__ = [
     "Config",
     "ConfigError",
+    "Mode",
     "Route",
     "Sources",
     "load_config",
@@ -38,10 +40,18 @@ class Sources(_Model):
     folders: frozenset[FolderNameType] = frozenset()
 
 
+class Mode(StrEnum):
+    """How a route sends a post: a forward keeps its "Forwarded from" header, a copy is the account's own message."""
+
+    FORWARD = "forward"
+    COPY = "copy"
+
+
 class Route(_Model):
     name: RouteNameType
     sources: Sources
     targets: tuple[ChatIdType, ...]
+    mode: Mode = Mode.FORWARD
 
 
 class Config(_Model):

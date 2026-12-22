@@ -2,13 +2,12 @@
 
 Forward new Telegram posts into other chats from your own account.
 
-You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself.
+You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself. A route can send copies instead, with no "Forwarded from" header.
 
 ## What it does not do yet
 
 - Posts made while it is stopped are not sent later. It forwards from the moment it logs `_run.ready`.
 - Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
-- It only forwards, so each post keeps its "Forwarded from" header.
 - When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
 - A target group in slow mode misses every post that comes before its wait ends, and `_repost.error` is logged.
 
@@ -40,15 +39,16 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    ```
 
    - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
-   - `routes`: each route has a `name`, `sources` and `targets`. The `name` is your label for the route, shown in the logs.
+   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders, written exactly as Telegram shows them, capital letters included; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to.
+   - `mode`: `forward` (the default) keeps the "Forwarded from" header; `copy` sends the post as your own message, with the same text, formatting, media and album.
 
    Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 
    Put a name in quotes when it looks like a number, a yes or no, or nothing (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as one of those, not as text.
 
-   A chat is never both read and sent to: a source chat that is also a target of any route is skipped. Two routes reading one chat and sharing a target send it the post once. The copy Telegram makes of a channel post in the channel's discussion group is not sent: read the channel itself for its posts.
+   A chat is never both read and sent to: a source chat that is also a target of any route is skipped. Two routes reading one chat and sharing a target send it the post once, the way the route listed first sends it (forward or copy). The automatic forward Telegram makes of a channel post into its discussion group is not sent: read the channel itself for its posts.
 
    A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`. Copy it without the `#`: in YAML a `#` starts a comment, so the config fails to load.
 
@@ -67,7 +67,7 @@ It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager do
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
 - `_run.ready`: it started, with the number of chats each route reads.
-- `_repost.send`: a post went to a target; an album is one post, so it logs one line.
+- `_repost.send`: a post went to a target, with `mode=forward` or `mode=copy`; an album is one post, so it logs one line.
 - `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out), and the other targets still get it; or an album could not be read, and its next item tries again. This one also prints the traceback.
 
 ## Develop

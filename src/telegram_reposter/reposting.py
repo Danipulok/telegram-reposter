@@ -10,6 +10,8 @@ from pyrogram.errors import BadMsgNotification
 from pyrogram.errors.rpc_error import RPCError
 from pyrogram.handlers import MessageHandler
 
+from telegram_reposter.config import Mode
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -45,7 +47,7 @@ def add_reposting(
     *,
     routes: Sequence[ResolvedRoute],
 ) -> None:
-    """Forward each new post of the chats `routes` read to their targets, from the next update on."""
+    """Send each new post of the chats `routes` read to their targets, from the next update on."""
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
     handled: deque[tuple[ChatIdType, int]] = deque(maxlen=_REMEMBERED_MESSAGES)
 
@@ -147,13 +149,17 @@ async def _repost(
             target_log = log.bind(
                 route=resolved.route.name,
                 target=target,
+                mode=resolved.route.mode,
             )
 
+            # A forward without its author is Telegram's own copy: text, formatting, media and the album stay.
+            #  https://core.telegram.org/method/messages.forwardMessages
             try:
                 await client.forward_messages(
                     chat_id=target,
                     from_chat_id=chat_id,
                     message_ids=message_ids,
+                    hide_sender_name=resolved.route.mode is Mode.COPY,
                 )
 
             # One target refusing or timing out leaves the rest of the targets still to be served.

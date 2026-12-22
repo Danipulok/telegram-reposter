@@ -177,6 +177,7 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         chat_id=-1003,
         from_chat_id=-1002,
         message_ids=[7],
+        hide_sender_name=False,
     )
 
 
@@ -331,7 +332,7 @@ Forward new Telegram posts into other chats from your own account.
 
 positional arguments:
   COMMAND
-    run       forward each new post of the config's routes until stopped
+    run       send each new post of the config's routes until stopped
 
 options:
   -h, --help  show this help message and exit

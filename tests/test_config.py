@@ -48,11 +48,13 @@ routes:
                     "name": "news",
                     "sources": {"chats": [-1001], "folders": ["ニュース"]},
                     "targets": [-1002],
+                    "mode": "forward",
                 },
                 {
                     "name": "art",
                     "sources": {"chats": [-1003], "folders": []},
                     "targets": [-1004, -1005],
+                    "mode": "forward",
                 },
             ],
         }
@@ -144,11 +146,13 @@ def test_the_example_config_loads() -> None:
                 "name": "news",
                 "sources": {"chats": frozenset({-1001234567890, -1001234567891}), "folders": frozenset()},
                 "targets": (-1009876543210, -1009876543211),
+                "mode": "forward",
             },
             {
                 "name": "art",
                 "sources": {"chats": frozenset(), "folders": frozenset({"Art"})},
                 "targets": (-1009876543212,),
+                "mode": "copy",
             },
         ),
     }

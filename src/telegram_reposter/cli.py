@@ -81,7 +81,7 @@ def command(
 
     run_parser = commands.add_parser(
         "run",
-        help="forward each new post of the config's routes until stopped",
+        help="send each new post of the config's routes until stopped",
         epilog=_ENVIRONMENT_HELP,
     )
     run_parser.add_argument(
