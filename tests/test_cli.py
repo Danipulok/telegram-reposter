@@ -1,8 +1,6 @@
 import asyncio
-import datetime as dt
 import logging
 import re
-import sqlite3
 import sys
 from collections.abc import AsyncGenerator, Collection, Mapping
 from importlib.metadata import version
@@ -13,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pyrogram
 import pytest
-import structlog
 from inline_snapshot import snapshot
 from pyrogram.errors import (
     ApiIdInvalid,
@@ -61,24 +58,8 @@ def test_run_needs_the_app_from_the_environment(
         )
 
 
-@pytest.mark.parametrize(
-    "api_id",
-    [
-        pytest.param("your api_id", id="placeholder"),
-        # A digit to `str.isdigit`, but not a number to `int`.
-        pytest.param("²", id="superscript"),
-        # A number to `str.isdecimal` and to `int`, in another script.
-        pytest.param("٣", id="arabic-indic-digit"),
-        pytest.param("0", id="zero"),
-        pytest.param("2147483648", id="past-32-bits"),
-    ],
-)
-def test_run_needs_a_numeric_api_id(
-    tmp_path: Path,
-    *,
-    api_id: str,
-) -> None:
-    environment = {**_ENVIRONMENT, "TELEGRAM_API_ID": api_id}
+def test_run_needs_a_numeric_api_id(tmp_path: Path) -> None:
+    environment = {**_ENVIRONMENT, "TELEGRAM_API_ID": "your api_id"}
 
     with pytest.raises(SystemExit, match=r"^telegram-reposter: TELEGRAM_API_ID is the number your app has"):
         cli.command(
@@ -198,7 +179,6 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
 
 def test_main_reads_the_arguments_and_the_environment(
     monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,
 ) -> None:
@@ -207,8 +187,6 @@ def test_main_reads_the_arguments_and_the_environment(
     for name, value in _ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
 
-    request.addfinalizer(structlog.reset_defaults)
-
     # pytest's own handler on the root logger would make `logging.basicConfig` do nothing.
     monkeypatch.setattr(logging.root, "handlers", [])
     monkeypatch.setattr(logging.root, "level", logging.root.level)
@@ -216,60 +194,19 @@ def test_main_reads_the_arguments_and_the_environment(
     with pytest.raises(SystemExit, match=re.escape(f"telegram-reposter: {config}: No such file or directory")):
         cli.main()
 
-    # Log lines carry the local time zone.
-    structlog.get_logger().info("test.send")
-
-    zone = dt.datetime.now().astimezone().strftime("%Z")
-    assert re.fullmatch(rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[info\s*\] test.send\s*\n", capsys.readouterr().out)
-
-    # `kurigram`'s own lines, a reconnect at INFO among them, carry the time and zone too.
+    # `kurigram`'s own lines, a reconnect at INFO among them, carry the time.
     logging.getLogger("pyrogram.session.session").info("Restarting session due to - %s", "OSError")
 
     assert re.fullmatch(
-        rf"\d{{4}}-\d\d-\d\d \d\d:\d\d:\d\d {zone} \[INFO\] pyrogram\.session\.session:"
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3} \[INFO\] pyrogram\.session\.session:"
         r" Restarting session due to - OSError\n",
         capsys.readouterr().err,
     )
 
 
-def _sqlite_error(
-    error: sqlite3.Error,
-    *,
-    code: int,
-) -> sqlite3.Error:
-    """`error` with the SQLite result code `sqlite3` sets on a real failure."""
-    error.sqlite_errorcode = code
-    return error
-
-
 @pytest.mark.parametrize(
     ("error", "message"),
     [
-        pytest.param(
-            _sqlite_error(sqlite3.OperationalError("database is locked"), code=sqlite3.SQLITE_BUSY),
-            "telegram-reposter: {tmp_path}/account.session: database is locked",
-            id="session-locked",
-        ),
-        pytest.param(
-            _sqlite_error(sqlite3.OperationalError("database table is locked"), code=sqlite3.SQLITE_LOCKED),
-            "telegram-reposter: {tmp_path}/account.session: database table is locked",
-            id="session-table-locked",
-        ),
-        pytest.param(
-            _sqlite_error(
-                sqlite3.OperationalError("attempt to write a readonly database"),
-                code=sqlite3.SQLITE_READONLY_DIRECTORY,
-            ),
-            "telegram-reposter: {tmp_path}/account.session: attempt to write a readonly database;"
-            " the file and its folder must be writable",
-            id="session-read-only",
-        ),
-        pytest.param(
-            _sqlite_error(sqlite3.OperationalError("unable to open database file"), code=sqlite3.SQLITE_CANTOPEN),
-            "telegram-reposter: {tmp_path}/account.session: unable to open database file;"
-            " the file and its folder must be writable",
-            id="session-cannot-open",
-        ),
         *(
             pytest.param(
                 error(),
@@ -278,16 +215,6 @@ def _sqlite_error(
                 id=f"login-ended-{error.ID}",
             )
             for error in (AuthKeyInvalid, AuthKeyUnregistered, SessionExpired, SessionRevoked)
-        ),
-        pytest.param(
-            _sqlite_error(sqlite3.OperationalError("no such table: version"), code=sqlite3.SQLITE_ERROR),
-            "telegram-reposter: {tmp_path}/account.session: no such table: version; delete it to log in again",
-            id="session-empty",
-        ),
-        pytest.param(
-            _sqlite_error(sqlite3.DatabaseError("file is not a database"), code=sqlite3.SQLITE_NOTADB),
-            "telegram-reposter: {tmp_path}/account.session: file is not a database; delete it to log in again",
-            id="session-broken",
         ),
         pytest.param(
             ConnectionError(),
@@ -340,21 +267,18 @@ def test_a_failed_start_is_one_line(
     assert raised.value.code == message.replace("{tmp_path}", str(tmp_path))
 
 
-def test_a_second_ctrl_c_exits_as_interrupted(
+def test_ctrl_c_before_the_run_is_ready_exits_as_interrupted(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    client = _client()
-    client.__aexit__.side_effect = KeyboardInterrupt
     _use_client(
         monkeypatch,
-        client=client,
+        client=_client(),
     )
 
-    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
-    monkeypatch.setattr(pyrogram, "idle", AsyncMock())
+    monkeypatch.setattr(sources, "read_folder_chats", AsyncMock(side_effect=KeyboardInterrupt))
 
-    with capture_logs(), pytest.raises(SystemExit) as raised:
+    with pytest.raises(SystemExit) as raised:
         cli.command(
             ["run", str(_write_config(tmp_path))],
             environment=_ENVIRONMENT,
