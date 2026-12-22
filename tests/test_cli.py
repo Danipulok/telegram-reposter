@@ -242,12 +242,12 @@ def test_main_reads_the_arguments_and_the_environment(
         ),
         pytest.param(
             EOFError(),
-            "telegram-reposter: the first start logs in, so run it once in a terminal",
+            "\ntelegram-reposter: the first start logs in, so run it once in a terminal",
             id="no-terminal",
         ),
     ],
 )
-def test_a_failed_start_is_one_line(
+def test_a_failed_start_prints_one_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,
