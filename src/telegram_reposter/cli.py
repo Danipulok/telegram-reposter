@@ -98,7 +98,10 @@ def command(
     try:
         api_id = int(environment[_API_ID_VARIABLE])
     except ValueError:
-        sys.exit(f"telegram-reposter: {_API_ID_VARIABLE} is the number your app has at https://my.telegram.org/apps")
+        sys.exit(
+            f"telegram-reposter: {_API_ID_VARIABLE} is {environment[_API_ID_VARIABLE]!r}, not a number:"
+            " copy the api_id of your app from https://my.telegram.org/apps"
+        )
 
     app = TelegramApp(
         api_id=api_id,
@@ -119,9 +122,9 @@ def command(
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
         sys.exit(f"telegram-reposter: {str(er) or f'could not reach Telegram ({type(er).__name__})'}")
-    # The first start asks for the phone number and login code on the terminal.
+    # The first start asks for the phone number and login code on the terminal; the prompt has no line end.
     except EOFError:
-        sys.exit("telegram-reposter: the first start logs in, so run it once in a terminal")
+        sys.exit("\ntelegram-reposter: the first start logs in, so run it once in a terminal")
     # Ctrl+C before `pyrogram.idle` takes over the signal: at a login prompt, or while the chats are read.
     except KeyboardInterrupt:
         sys.exit(_INTERRUPTED)

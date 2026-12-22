@@ -150,7 +150,7 @@ async def test_a_chat_the_account_is_not_in_is_refused(monkeypatch: pytest.Monke
     with pytest.raises(
         ConfigError,
         match=(
-            r"^the account has no chat with the ids \[-1002, -1001\]: join each group and channel,"
+            r"^the account has no chat with these ids: -1002, -1001; join each group and channel,"
             r" and open a chat with each person or bot, first$"
         ),
     ):
@@ -214,7 +214,7 @@ async def test_a_dialog_of_a_chat_the_account_is_no_longer_in_is_refused(
     monkeypatch.setattr(sources, "read_folder_chats", _no_folders)
     account = _Account(member={left, -1002})
 
-    with pytest.raises(ConfigError, match=r"^the account has no chat with the ids \[-1001\]:"):
+    with pytest.raises(ConfigError, match=r"^the account has no chat with these ids: -1001;"):
         await resolve_routes(account.client, routes=[_NEWS])
 
 
@@ -232,7 +232,7 @@ async def test_a_source_that_restricts_forwarding_is_refused_but_a_target_is_not
     with pytest.raises(ConfigError) as raised:
         await resolve_routes(account.client, routes=[_NEWS])
 
-    assert str(raised.value) == "the chats with the ids [-1001] restrict forwarding, so their posts cannot be sent"
+    assert str(raised.value) == "these chats restrict forwarding, so their posts cannot be sent: -1001"
 
 
 async def test_every_route_that_reads_no_chat_is_named(monkeypatch: pytest.MonkeyPatch) -> None:

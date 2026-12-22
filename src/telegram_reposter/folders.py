@@ -55,10 +55,12 @@ def _only_folder(
     name: FolderNameType,
 ) -> _FolderType:
     matching = [folder for folder in folders if folder.title.text == name]
-    if len(matching) != 1:
-        msg: str = (
-            f"folder {name!r}: the account has {len(matching)} folders with this name, and a route needs exactly one"
-        )
+    if not matching:
+        msg: str = f"folder {name!r}: the account has no folder with this name"
+        raise ConfigError(msg)
+
+    if len(matching) > 1:
+        msg = f"folder {name!r}: the account has {len(matching)} folders with this name; rename all but one"
         raise ConfigError(msg)
 
     return matching[0]
@@ -80,7 +82,10 @@ def _peers(folder: _FolderType) -> list[raw.base.InputPeer]:
         }
 
         if used := [rule for rule, enabled in rules.items() if enabled]:
-            msg: str = f"folder {folder.title.text!r} picks chats by rules {used}; add its chats one by one instead"
+            msg: str = (
+                f"folder {folder.title.text!r} picks chats by these rules: {', '.join(used)};"
+                " add its chats one by one instead"
+            )
             raise ConfigError(msg)
 
     return [*folder.pinned_peers, *folder.include_peers]

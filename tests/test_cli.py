@@ -61,7 +61,10 @@ def test_run_needs_the_app_from_the_environment(
 def test_run_needs_a_numeric_api_id(tmp_path: Path) -> None:
     environment = {**_ENVIRONMENT, "TELEGRAM_API_ID": "your api_id"}
 
-    with pytest.raises(SystemExit, match=r"^telegram-reposter: TELEGRAM_API_ID is the number your app has"):
+    with pytest.raises(
+        SystemExit,
+        match=r"^telegram-reposter: TELEGRAM_API_ID is 'your api_id', not a number: copy the api_id of your app",
+    ):
         cli.command(
             ["run", str(tmp_path / "config.yaml")],
             environment=environment,
@@ -239,12 +242,12 @@ def test_main_reads_the_arguments_and_the_environment(
         ),
         pytest.param(
             EOFError(),
-            "telegram-reposter: the first start logs in, so run it once in a terminal",
+            "\ntelegram-reposter: the first start logs in, so run it once in a terminal",
             id="no-terminal",
         ),
     ],
 )
-def test_a_failed_start_is_one_line(
+def test_a_failed_start_prints_one_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,

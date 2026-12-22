@@ -113,23 +113,26 @@ async def test_no_folder_names_reads_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    ("folders", "count"),
+    ("folders", "error"),
     [
-        pytest.param([], 0, id="missing"),
-        pytest.param([_folder("News"), _folder("News")], 2, id="ambiguous"),
-        pytest.param([_folder("news")], 0, id="other-case"),
+        pytest.param([], "the account has no folder with this name", id="missing"),
+        pytest.param(
+            [_folder("News"), _folder("News")],
+            "the account has 2 folders with this name; rename all but one",
+            id="ambiguous",
+        ),
+        pytest.param([_folder("news")], "the account has no folder with this name", id="other-case"),
     ],
 )
 async def test_a_name_needs_exactly_one_folder(
     folders: list[raw.base.DialogFilter],
     *,
-    count: int,
+    error: str,
 ) -> None:
-    with pytest.raises(
-        ConfigError,
-        match=f"^folder 'News': the account has {count} folders with this name, and a route needs exactly one$",
-    ):
+    with pytest.raises(ConfigError) as raised:
         await read_folder_chats(_client(folders), names={"News"})
+
+    assert str(raised.value) == f"folder 'News': {error}"
 
 
 async def test_the_first_missing_name_is_named() -> None:
@@ -158,5 +161,5 @@ async def test_a_folder_picking_chats_by_a_rule_is_refused(
     folder = _folder("News")
     setattr(folder, flag, True)
 
-    with pytest.raises(ConfigError, match=re.escape(f"picks chats by rules [{rule!r}]")):
+    with pytest.raises(ConfigError, match=re.escape(f"picks chats by these rules: {rule};")):
         await read_folder_chats(_client([folder]), names={"News"})
