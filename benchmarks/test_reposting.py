@@ -1,4 +1,4 @@
-"""How long one new post takes from the handler through its send, with no network or disk."""
+"""How long one new post takes from the handler through its send, once the catch-up is over, with no network or disk."""
 
 import asyncio
 from contextlib import AsyncExitStack
@@ -19,6 +19,8 @@ from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from pytest_codspeed import BenchmarkFixture
 
 _ROUTE_COUNT: Final[int] = 100
@@ -29,6 +31,15 @@ _IN_MEMORY: Final[Path] = Path(":memory:")
 
 async def _same_peer(peer_id: ChatIdType) -> ChatIdType:
     return peer_id
+
+
+async def _no_history(
+    _chat_id: ChatIdType,
+    **_options: int | bool,
+) -> AsyncGenerator[types.Message]:
+    messages: tuple[types.Message, ...] = ()
+    for message in messages:
+        yield message
 
 
 def _route(chat_id: ChatIdType) -> ResolvedRoute:
@@ -60,6 +71,7 @@ def _measure_new_posts(
     client.invoke = invoke
     client.resolve_peer = _same_peer
     client.rnd_id = count().__next__
+    client.get_chat_history = _no_history
 
     chat = types.Chat(
         id=chat_id,
@@ -75,11 +87,14 @@ def _measure_new_posts(
 
         async def start() -> MessageHandler:
             sender = await running.enter_async_context(Sender.open(client, deliveries=deliveries))
-            add_reposting(
+            reposting = add_reposting(
                 client,
                 routes=routes,
                 sender=sender,
+                deliveries=deliveries,
             )
+
+            await reposting.catch_up()
 
             handler = client.add_handler.call_args.args[0]
             assert isinstance(handler, MessageHandler)

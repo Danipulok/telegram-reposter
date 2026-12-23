@@ -2,12 +2,11 @@
 
 Forward new Telegram posts into other chats from your own account.
 
-You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself. A route can send copies instead, with no "Forwarded from" header.
+You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself. Each start first sends what those chats posted while it was stopped. A route can send copies instead, with no "Forwarded from" header.
 
 ## What it does not do yet
 
-- Posts made while it is stopped are not sent later. It forwards from the moment it logs `_serve.ready`.
-- Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
+- Posts Telegram leaves out of its updates after a long disconnect are not fetched back, and a restart does not bring them back once a later post of that chat was sent.
 - A target group in slow mode does not take albums: each album sent there logs `Sender._attempt.error`.
 - A post a target refused, or whose send timed out or lost the connection, is not tried again there. One that timed out or lost the connection may have arrived, so it is never sent twice.
 
@@ -39,10 +38,11 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    ```
 
    - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
-   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`. The `name` is your label for the route, shown in the logs.
+   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode` and `initial_posts`. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders, written exactly as Telegram shows them, capital letters included; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to.
    - `mode`: `forward` (the default) keeps the "Forwarded from" header; `copy` sends the post as your own message, with the same text, formatting, media and album.
+   - `initial_posts`: how many of a chat's newest posts a target gets the first time the route sends that chat there, `0` by default; an album counts as one post. From then on the target gets every post of the chat, also those made while it was stopped. A chat taken out of every route sending to a target, or a target taken out, starts over this way when it is put back.
 
    Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 
@@ -62,18 +62,20 @@ telegram-reposter run ~/reposter/config.yaml
 
 The first start prints the banner of `kurigram`, the Telegram library it uses, then asks for your phone number (`Enter phone number or bot token:`; type it as `+` and the country code, never a bot token, then `y` to confirm it), the login code Telegram sends you, an email and the code sent to it if Telegram asks for one, and your two-step verification password if you set one, so run it once in a terminal; Ctrl+C at one of these prompts takes effect after Enter. Later starts reuse the session file and need no terminal.
 
-It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits, except the posts of a target Telegram asked it to wait for: those are not sent, and `Sender._deliver.drop` is logged for each. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
+It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits, except the posts of a target Telegram asked it to wait for: those are sent at the next start, and `Sender._deliver.drop` is logged for each. A stop before `Reposting.catch_up.end` leaves the rest of what came while it was stopped, and the new posts waiting behind it, for the next start, except in a chat it had not read before this start: what came there meanwhile may be left out, as `initial_posts` says. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
 
-It keeps which post went to which target in `<session>.deliveries.sqlite` beside the config, so a post is sent to a target once, also across a restart. Stop it first, then delete that file, and the `-wal` and `-shm` files beside it if there are any, to forget which posts were sent: a post Telegram hands over again after that is sent again.
+It keeps which post went to which target, and how far it read each chat for each target, in `<session>.deliveries.sqlite` beside the config, so a post is sent to a target once, also across a restart. Stop it first, then delete that file, and the `-wal` and `-shm` files beside it if there are any, to forget both: each chat is then read as new at the next start, as `initial_posts` says, and a post Telegram hands over again after that is sent again.
 
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
-- `_serve.ready`: it started, with the number of chats each route reads.
+- `_serve.ready`: it started, with the number of chats each route reads. New posts wait until `Reposting.catch_up.end`.
+- `Reposting.catch_up.error`: a chat could not be read at start; its new posts are still sent, and what it posted while stopped is sent at the next start, unless it was never read before. This one also prints the traceback.
+- `Reposting.catch_up.end`: everything posted while it was stopped is queued, and the new posts that waited go out after it; `behind` lists the chats it could not read.
 - `Sender._attempt.send`: a post went to a target, with `mode=forward` or `mode=copy`; an album is one post, so it logs one line.
 - `Sender._deliver.retry`: Telegram asked it to wait `seconds` before the next post to a target (`FLOOD_WAIT`, or slow mode in a group); that target's posts wait, the other targets still get theirs, and the post is sent again after the wait.
-- `Sender._deliver.drop`: it was stopped while a target waited, so that post is not sent there.
+- `Sender._deliver.drop`: it was stopped while a target waited, so that post is sent there at the next start.
 - `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection), and the other targets still get it. This one also prints the traceback.
-- `on_message.error`: an album could not be read, and its next item tries again. This one also prints the traceback.
+- `Reposting._take.error`: a new album could not be read, or was deleted, and its next item tries again. This one also prints the traceback.
 
 ## Develop
 

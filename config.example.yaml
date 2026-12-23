@@ -10,9 +10,11 @@ routes:
     targets: [-1009876543210, -1009876543211]
 
   # Each chat in the account's chat folder "Art" is read, and each post is sent
-  #  as a copy, with no "Forwarded from" header.
+  #  as a copy, with no "Forwarded from" header. The first time a chat is sent
+  #  there, its 3 newest posts go too.
   - name: art
     sources:
       folders: [Art]
     targets: [-1009876543212]
     mode: copy
+    initial_posts: 3

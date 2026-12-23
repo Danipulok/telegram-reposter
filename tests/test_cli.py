@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 import sys
@@ -28,6 +29,9 @@ from structlog.testing import capture_logs
 from telegram_reposter import cli, sources
 from telegram_reposter.client import TelegramApp
 from telegram_reposter.config import Mode
+from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.reposting import Reposting
+from telegram_reposter.types import ChatIdType
 
 _ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -149,6 +153,20 @@ async def _two_chats(
     return dict.fromkeys(names, frozenset({-1001, -1002}))
 
 
+def _channel_post(
+    chat_id: ChatIdType,
+    *,
+    message_id: int,
+) -> pyrogram.types.Message:
+    return pyrogram.types.Message(
+        id=message_id,
+        chat=pyrogram.types.Chat(
+            id=chat_id,
+            type=pyrogram.enums.ChatType.CHANNEL,
+        ),
+    )
+
+
 def test_run_forwards_the_routes_with_the_session_beside_the_config(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -161,13 +179,7 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     )
     monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
 
-    post = pyrogram.types.Message(
-        id=7,
-        chat=pyrogram.types.Chat(
-            id=-1002,
-            type=pyrogram.enums.ChatType.CHANNEL,
-        ),
-    )
+    post = _channel_post(-1002, message_id=7)
 
     async def hand_over_a_post(*, clear_handlers: bool) -> None:
         assert not clear_handlers
@@ -176,7 +188,17 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         assert isinstance(handler, MessageHandler)
         await handler.callback(client, post)
 
-    idle = AsyncMock()
+    caught_up = asyncio.Event()
+    catch_up = Reposting.catch_up
+
+    async def catch_up_then_tell(reposting: Reposting) -> None:
+        await catch_up(reposting)
+        caught_up.set()
+
+    monkeypatch.setattr(Reposting, "catch_up", catch_up_then_tell)
+
+    # Until the catch-up ends, the handler holds every post.
+    idle = AsyncMock(side_effect=caught_up.wait)
     monkeypatch.setattr(pyrogram, "idle", idle)
 
     # A post `kurigram` received before the stop reaches the handler only once the stop began.
@@ -208,6 +230,7 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     assert logs == snapshot(
         [
             {"routes": {"news": 2}, "event": "_serve.ready", "log_level": "info"},
+            {"behind": [], "event": "Reposting.catch_up.end", "log_level": "info"},
             {
                 "chat_id": -1002,
                 "message_ids": [7],
@@ -236,6 +259,76 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     )
 
     assert (tmp_path / "account.deliveries.sqlite").is_file()
+
+
+def test_a_stop_during_the_catch_up_sends_what_it_queued_and_leaves_the_rest_for_the_next_start(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    config = _write_config(tmp_path)
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    # Both chats were read before, so the catch-up reads only what came after.
+    with Deliveries.open(tmp_path / "account.deliveries.sqlite") as deliveries:
+        for chat_id in (-1001, -1002):
+            deliveries.move_cursor(
+                chat_id=chat_id,
+                target=-1003,
+                message_id=0,
+            )
+
+    reading = asyncio.Event()
+
+    async def read_two_posts_then_hang(
+        chat_id: ChatIdType,
+        *,
+        min_id: int,
+        reverse: bool,
+    ) -> AsyncGenerator[pyrogram.types.Message]:
+        assert (chat_id, min_id, reverse) == (-1002, 1, True)
+
+        for message_id in (3, 4):
+            yield _channel_post(-1002, message_id=message_id)
+
+        reading.set()
+        await asyncio.Event().wait()
+
+    client.get_chat_history.side_effect = read_two_posts_then_hang
+
+    async def hand_over_a_post(*, clear_handlers: bool) -> None:
+        assert not clear_handlers
+
+        handler = client.add_handler.call_args.args[0]
+        assert isinstance(handler, MessageHandler)
+        await handler.callback(client, _channel_post(-1001, message_id=9))
+
+    client.dispatcher.stop.side_effect = hand_over_a_post
+
+    # The stop comes while the catch-up waits for the next page of history.
+    monkeypatch.setattr(pyrogram, "idle", AsyncMock(side_effect=reading.wait))
+
+    cli.command(
+        ["run", str(config)],
+        environment=_ENVIRONMENT,
+    )
+
+    # 3 was queued; 4 was read but not yet queued, and 9 waited behind the catch-up.
+    [sent_call] = client.invoke.await_args_list
+    forward = sent_call.args[0]
+    assert isinstance(forward, pyrogram.raw.functions.messages.ForwardMessages)
+    assert (forward.from_peer, forward.id) == (
+        raw.types.InputPeerChannel(
+            channel_id=-1002,
+            access_hash=0,
+        ),
+        [3],
+    )
 
 
 def test_main_reads_the_arguments_and_the_environment(

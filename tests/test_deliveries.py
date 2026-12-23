@@ -78,3 +78,28 @@ def test_a_commit_does_not_wait_for_the_disk(
 
     # `1` is `NORMAL`: https://www.sqlite.org/pragma.html#pragma_synchronous
     assert modes == [("wal",), (1,)]
+
+
+def test_a_cursor_only_moves_forward_and_outlives_the_store_unless_its_pair_is_dropped(tmp_path: Path) -> None:
+    store_file: Path = tmp_path / "account.deliveries.sqlite"
+
+    with Deliveries.open(store_file) as deliveries:
+        for chat_id, target, message_id in [(-1001, -2001, 9), (-1001, -2001, 5), (-1001, -2002, 3), (-1002, -2001, 4)]:
+            deliveries.move_cursor(
+                chat_id=chat_id,
+                target=target,
+                message_id=message_id,
+            )
+
+    with Deliveries.open(store_file) as deliveries:
+        deliveries.keep_cursors({-1001: [-2001], -1002: [-2001], -1003: [-2001]})
+
+        cursors = [
+            deliveries.cursor(
+                chat_id=chat_id,
+                target=target,
+            )
+            for chat_id, target in [(-1001, -2001), (-1001, -2002), (-1002, -2001), (-1003, -2001)]
+        ]
+
+    assert cursors == [9, None, 4, None]

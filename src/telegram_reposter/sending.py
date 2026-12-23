@@ -42,12 +42,17 @@ REQUEST_ERRORS: Final[tuple[type[Exception], ...]] = (
 
 @dataclass(frozen=True, slots=True)
 class Post:
-    """A source message, or the ids of one album, bound for one target the way `route` sends it."""
+    """A source message, or the ids of one album, bound for one target the way `route` sends it.
+
+    Once settled it moves the target's cursor in its chat, unless `moves_cursor` is off because older posts of the chat
+    were not read.
+    """
 
     chat_id: ChatIdType
     message_ids: tuple[int, ...]
     target: ChatIdType
     route: Route
+    moves_cursor: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,16 +210,18 @@ class Sender:
         #  never sent twice.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L679-L696
         except OSError:
+            self._settle(post, status=Status.SENDING)
+
             log.exception("Sender._attempt.error")
             return None
 
         except REQUEST_ERRORS:
-            self._record(post, status=Status.FAILED)
+            self._settle(post, status=Status.FAILED)
 
             log.exception("Sender._attempt.error")
             return None
 
-        self._record(post, status=Status.SENT)
+        self._settle(post, status=Status.SENT)
 
         log.info("Sender._attempt.send")
         return None
@@ -261,3 +268,18 @@ class Sender:
             target=post.target,
             status=status,
         )
+
+    def _settle(
+        self,
+        post: Post,
+        *,
+        status: Status,
+    ) -> None:
+        self._record(post, status=status)
+
+        if post.moves_cursor:
+            self._deliveries.move_cursor(
+                chat_id=post.chat_id,
+                target=post.target,
+                message_id=max(post.message_ids),
+            )

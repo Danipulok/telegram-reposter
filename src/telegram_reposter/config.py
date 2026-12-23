@@ -52,6 +52,7 @@ class Route(_Model):
     sources: Sources
     targets: tuple[ChatIdType, ...]
     mode: Mode = Mode.FORWARD
+    initial_posts: Annotated[int, Field(ge=0)] = 0
 
 
 class Config(_Model):

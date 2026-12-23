@@ -1,18 +1,25 @@
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from itertools import count
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pyrogram
 import pytest
-from pyrogram import raw
+from pyrogram import raw, types
 
 from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.types import ChatIdType
 
 
 @pytest.fixture
-def client() -> MagicMock:
-    """A client whose peer of a chat holds the chat id as its `channel_id`."""
+def history() -> dict[ChatIdType, list[types.Message]]:
+    """The messages of each chat, which the `client` double serves as the chat's history."""
+    return {}
+
+
+@pytest.fixture
+def client(history: dict[ChatIdType, list[types.Message]]) -> MagicMock:
+    """A client whose peer of a chat holds the chat id as its `channel_id`, and whose chats hold `history`."""
     double = MagicMock(spec=pyrogram.Client)
     double.sleep_threshold = 60
     double.resolve_peer.side_effect = lambda chat_id: raw.types.InputPeerChannel(
@@ -21,6 +28,26 @@ def client() -> MagicMock:
     )
 
     double.rnd_id = count().__next__
+
+    async def get_chat_history(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        # Newest first unless `reverse`, and `min_id` itself included, as `kurigram` reads it.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/messages/get_chat_history.py#L151
+        messages = sorted(
+            history.get(chat_id, []),
+            key=lambda message: message.id,
+            reverse=not reverse,
+        )
+
+        for message in messages:
+            if message.id >= min_id:
+                yield message
+
+    double.get_chat_history.side_effect = get_chat_history
 
     return double
 

@@ -49,12 +49,14 @@ routes:
                     "sources": {"chats": [-1001], "folders": ["ニュース"]},
                     "targets": [-1002],
                     "mode": "forward",
+                    "initial_posts": 0,
                 },
                 {
                     "name": "art",
                     "sources": {"chats": [-1003], "folders": []},
                     "targets": [-1004, -1005],
                     "mode": "forward",
+                    "initial_posts": 0,
                 },
             ],
         }
@@ -68,6 +70,12 @@ routes:
             "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002], extra: 1}\n",
             "routes.1.extra: Extra inputs are not permitted",
             id="unknown-key",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], initial_posts: -1}\n",
+            "routes.1.initial_posts: Input should be greater than or equal to 0",
+            id="negative-initial-posts",
         ),
         pytest.param(
             "session: ../main\nroutes: []\n",
@@ -147,12 +155,14 @@ def test_the_example_config_loads() -> None:
                 "sources": {"chats": frozenset({-1001234567890, -1001234567891}), "folders": frozenset()},
                 "targets": (-1009876543210, -1009876543211),
                 "mode": "forward",
+                "initial_posts": 0,
             },
             {
                 "name": "art",
                 "sources": {"chats": frozenset(), "folders": frozenset({"Art"})},
                 "targets": (-1009876543212,),
                 "mode": "copy",
+                "initial_posts": 3,
             },
         ),
     }
