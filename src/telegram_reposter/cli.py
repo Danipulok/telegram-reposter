@@ -16,11 +16,14 @@ from pyrogram.errors import Unauthorized
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
 from telegram_reposter.deliveries import Deliveries
-from telegram_reposter.reposting import REQUEST_ERRORS, add_reposting
+from telegram_reposter.reposting import add_reposting
+from telegram_reposter.sending import REQUEST_ERRORS, Sender
 from telegram_reposter.sources import resolve_routes
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+
+    from telegram_reposter.sources import ResolvedRoute
 
 __all__ = [
     "command",
@@ -149,20 +152,39 @@ async def _run(
         with Deliveries.open(deliveries_file) as deliveries:
             async with client:
                 routes = await resolve_routes(client, routes=config.routes)
-                add_reposting(
+                await _serve(
                     client,
                     routes=routes,
                     deliveries=deliveries,
                 )
 
-                _logger.info(
-                    "_run.ready",
-                    routes={resolved.route.name: len(resolved.chats) for resolved in routes},
-                )
-                # `kurigram` leaves `idle` unannotated.
-                await pyrogram.idle()  # type: ignore[no-untyped-call]
-
     # Logged out from another device, expired, or the account was banned.
     except Unauthorized as er:
         msg = f"{session_file}: Telegram ended this login ({er.ID}); delete it to log in again"
         raise ConfigError(msg) from er
+
+
+async def _serve(
+    client: pyrogram.Client,
+    *,
+    routes: Sequence[ResolvedRoute],
+    deliveries: Deliveries,
+) -> None:
+    async with Sender.open(client, deliveries=deliveries) as sender:
+        add_reposting(
+            client,
+            routes=routes,
+            sender=sender,
+        )
+
+        _logger.info(
+            "_serve.ready",
+            routes={resolved.route.name: len(resolved.chats) for resolved in routes},
+        )
+        # `kurigram` leaves `idle` unannotated.
+        await pyrogram.idle()  # type: ignore[no-untyped-call]
+
+        # The posts `kurigram` received but did not hand over yet are queued before the queues close;
+        #  leaving `async with client` would hand them over only after.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/dispatcher.py#L415-L439
+        await client.dispatcher.stop(clear_handlers=False)

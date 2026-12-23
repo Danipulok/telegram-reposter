@@ -6,10 +6,9 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 
 ## What it does not do yet
 
-- Posts made while it is stopped are not sent later. It forwards from the moment it logs `_run.ready`.
+- Posts made while it is stopped are not sent later. It forwards from the moment it logs `_serve.ready`.
 - Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
-- When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
-- A target group in slow mode misses every post that comes before its wait ends, and `_repost.error` is logged.
+- A target group in slow mode does not take albums: each album sent there logs `Sender._attempt.error`.
 - A post a target refused, or whose send timed out or lost the connection, is not tried again there. One that timed out or lost the connection may have arrived, so it is never sent twice.
 
 ## Install
@@ -53,7 +52,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
 
    A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`. Copy it without the `#`: in YAML a `#` starts a comment, so the config fails to load.
 
-   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `_repost.error` at the first post. A route left with no chat to read, because its chats are all targets or its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `_repost.error`.
+   Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with, or a source that restricts forwarding, makes it refuse to start; a target it cannot post to logs `Sender._attempt.error` at the first post. A route left with no chat to read, because its chats are all targets or its folders hold only targets or chats it cannot read, makes it refuse to start too. This check sees the setting only on channels and groups, so a private chat with it turned on is read anyway, and each of its posts logs `Sender._attempt.error`.
 
 ## Run
 
@@ -63,15 +62,18 @@ telegram-reposter run ~/reposter/config.yaml
 
 The first start prints the banner of `kurigram`, the Telegram library it uses, then asks for your phone number (`Enter phone number or bot token:`; type it as `+` and the country code, never a bot token, then `y` to confirm it), the login code Telegram sends you, an email and the code sent to it if Telegram asks for one, and your two-step verification password if you set one, so run it once in a terminal; Ctrl+C at one of these prompts takes effect after Enter. Later starts reuse the session file and need no terminal.
 
-It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
+It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits, except the posts of a target Telegram asked it to wait for: those are not sent, and `Sender._deliver.drop` is logged for each. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
 
 It keeps which post went to which target in `<session>.deliveries.sqlite` beside the config, so a post is sent to a target once, also across a restart. Stop it first, then delete that file, and the `-wal` and `-shm` files beside it if there are any, to forget which posts were sent: a post Telegram hands over again after that is sent again.
 
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
-- `_run.ready`: it started, with the number of chats each route reads.
-- `_repost.send`: a post went to a target, with `mode=forward` or `mode=copy`; an album is one post, so it logs one line.
-- `_repost.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection), and the other targets still get it; or an album could not be read, and its next item tries again. This one also prints the traceback.
+- `_serve.ready`: it started, with the number of chats each route reads.
+- `Sender._attempt.send`: a post went to a target, with `mode=forward` or `mode=copy`; an album is one post, so it logs one line.
+- `Sender._deliver.retry`: Telegram asked it to wait `seconds` before the next post to a target (`FLOOD_WAIT`, or slow mode in a group); that target's posts wait, the other targets still get theirs, and the post is sent again after the wait.
+- `Sender._deliver.drop`: it was stopped while a target waited, so that post is not sent there.
+- `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection), and the other targets still get it. This one also prints the traceback.
+- `on_message.error`: an album could not be read, and its next item tries again. This one also prints the traceback.
 
 ## Develop
 
