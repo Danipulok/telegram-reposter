@@ -1,4 +1,4 @@
-"""Each post of a chat a route reads, sent to every target of the route: what came while stopped, then new ones."""
+"""Each post a route reads goes to its targets unless a filter leaves it out: what came while stopped, then new ones."""
 
 import asyncio
 from collections import deque
@@ -10,10 +10,11 @@ import structlog
 from pyrogram import enums
 from pyrogram.handlers import MessageHandler
 
+from telegram_reposter.filters import refusal
 from telegram_reposter.sending import REQUEST_ERRORS, Post
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Sequence
 
     import pyrogram
     from pyrogram import types
@@ -41,6 +42,14 @@ class _Held:
 
     chat_id: ChatIdType
     message: types.Message
+
+
+@dataclass(frozen=True, slots=True)
+class _Verdict:
+    """What one route reading the chat says of a post: the rule that leaves it out, or `None` when it takes it."""
+
+    resolved: ResolvedRoute
+    rule: str | None
 
 
 class Reposting:
@@ -149,11 +158,11 @@ class Reposting:
                 after_id=min(cursors.values()),
             )
         ) as posts:
-            async for message_ids in posts:
+            async for messages in posts:
                 self._put(
                     chat_id,
-                    message_ids=message_ids,
-                    targets={target: targets[target] for target, cursor in cursors.items() if message_ids[0] > cursor},
+                    messages=messages,
+                    targets=[target for target, cursor in cursors.items() if messages[0].id > cursor],
                 )
 
     async def _take(
@@ -175,10 +184,10 @@ class Reposting:
         ):
             return
 
-        message_ids: list[int] = [message.id]
+        messages: list[types.Message] = [message]
         if message.media_group_id is not None:
             try:
-                message_ids = await _album_ids(
+                messages = await _album(
                     self._client,
                     chat_id=chat_id,
                     message_id=message.id,
@@ -196,7 +205,7 @@ class Reposting:
 
         self._put(
             chat_id,
-            message_ids=message_ids,
+            messages=messages,
             targets=targets,
         )
 
@@ -204,26 +213,61 @@ class Reposting:
         self,
         chat_id: ChatIdType,
         *,
-        message_ids: Sequence[int],
-        targets: dict[ChatIdType, ResolvedRoute],
+        messages: Sequence[types.Message],
+        targets: Iterable[ChatIdType],
     ) -> None:
-        for target, resolved in targets.items():
-            if self._sender.is_handled(
+        """Queue the post for each of `targets` not handled yet, as a skip where no route sending there takes it."""
+        message_ids = tuple(message.id for message in messages)
+        pending = [
+            target
+            for target in targets
+            if not self._sender.is_handled(
                 chat_id=chat_id,
                 message_id=message_ids[0],
                 target=target,
-            ):
+            )
+        ]
+
+        if not pending:
+            return
+
+        # The first route reading the chat that takes the post wins a target; a route that leaves it out says why.
+        verdicts: list[_Verdict] = []
+        for resolved in self._routes:
+            if chat_id not in resolved.chats or set(pending).isdisjoint(resolved.route.targets):
                 continue
 
-            self._sender.put(
-                Post(
+            rule = refusal(resolved.route, messages=messages)
+            if rule is not None:
+                _logger.info(
+                    "Reposting._put.skip",
                     chat_id=chat_id,
-                    message_ids=tuple(message_ids),
-                    target=target,
-                    route=resolved.route,
-                    moves_cursor=chat_id not in self._behind,
+                    message_ids=list(message_ids),
+                    route=resolved.route.name,
+                    rule=rule,
                 )
+
+            verdict = _Verdict(
+                resolved=resolved,
+                rule=rule,
             )
+
+            verdicts.append(verdict)
+
+        for target in pending:
+            senders = [verdict for verdict in verdicts if target in verdict.resolved.route.targets]
+            chosen = next((verdict for verdict in senders if verdict.rule is None), senders[0])
+
+            post = Post(
+                chat_id=chat_id,
+                message_ids=message_ids,
+                target=target,
+                route=chosen.resolved.route,
+                moves_cursor=chat_id not in self._behind,
+                skipped=chosen.rule is not None,
+            )
+
+            self._sender.put(post)
 
 
 def add_reposting(
@@ -264,9 +308,9 @@ async def _start_after(
     """The id of the newest message older than the chat's newest `initial_posts` posts, or 0 when it has fewer."""
     posts: int = 0
     async with aclosing(_group(client.get_chat_history(chat_id))) as albums:
-        async for message_ids in albums:
+        async for messages in albums:
             if posts == initial_posts:
-                return max(message_ids)
+                return max(message.id for message in messages)
 
             posts += 1
 
@@ -278,8 +322,8 @@ def _posts(
     *,
     chat_id: ChatIdType,
     after_id: int,
-) -> AsyncGenerator[list[int]]:
-    """The ids of every post newer than `after_id`, oldest first, an album as one list."""
+) -> AsyncGenerator[list[types.Message]]:
+    """Every post newer than `after_id`, oldest first, an album's items as one list."""
     # `kurigram` makes `min_id` inclusive.
     #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/messages/get_chat_history.py#L151
     return _group(
@@ -291,9 +335,9 @@ def _posts(
     )
 
 
-async def _group(messages: AsyncIterator[types.Message]) -> AsyncGenerator[list[int]]:
-    """The ids of the posts among `messages`, in their order, an album's items as one list."""
-    album: list[int] = []
+async def _group(messages: AsyncIterator[types.Message]) -> AsyncGenerator[list[types.Message]]:
+    """The posts among `messages`, in their order, an album's items as one list."""
+    album: list[types.Message] = []
     album_id: int | None = None
     async for message in messages:
         if not _is_post(message):
@@ -303,28 +347,26 @@ async def _group(messages: AsyncIterator[types.Message]) -> AsyncGenerator[list[
             yield album
             album = []
 
-        album.append(message.id)
+        album.append(message)
         album_id = message.media_group_id
 
     if album:
         yield album
 
 
-async def _album_ids(
+async def _album(
     client: pyrogram.Client,
     *,
     chat_id: ChatIdType,
     message_id: int,
-) -> list[int]:
+) -> list[types.Message]:
     # `get_messages` waits out a flood wait of any length, which would stop every chat on the one worker.
     #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/messages/get_messages.py#L242
     async with asyncio.timeout(client.sleep_threshold):
-        album = await client.get_media_group(
+        return await client.get_media_group(
             chat_id=chat_id,
             message_id=message_id,
         )
-
-    return [item.id for item in album]
 
 
 def _targets(
@@ -332,7 +374,7 @@ def _targets(
     *,
     routes: Sequence[ResolvedRoute],
 ) -> dict[ChatIdType, ResolvedRoute]:
-    # Two routes reading one chat may share a target, which still gets the post once, the first route's way.
+    # Two routes reading one chat may share a target, which still gets the post once.
     targets: dict[ChatIdType, ResolvedRoute] = {}
     for resolved in routes:
         if chat_id in resolved.chats:

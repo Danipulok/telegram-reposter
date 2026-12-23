@@ -1,6 +1,8 @@
 import asyncio
+import re
 from collections import Counter
 from collections.abc import AsyncGenerator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 from unittest.mock import MagicMock, _Call, call
@@ -10,10 +12,11 @@ from inline_snapshot import snapshot
 from pyrogram import enums, raw, types
 from pyrogram.errors import ChatWriteForbidden, FloodWait
 from pyrogram.handlers import MessageHandler
+from pyrogram.types.messages_and_media.message import Str
 from structlog.testing import capture_logs
 
 from telegram_reposter.config import Mode, Route, Sources
-from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.deliveries import Deliveries, Status
 from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sending import Sender
 from telegram_reposter.sources import ResolvedRoute
@@ -21,6 +24,16 @@ from telegram_reposter.types import ChatIdType
 
 _SOURCE_ID: Final[int] = -1001
 _OTHER_SOURCE_ID: Final[int] = -1002
+
+_SKIPPING_ADS: Final[ResolvedRoute] = ResolvedRoute(
+    route=Route(
+        name="news",
+        sources=Sources(chats=frozenset({_SOURCE_ID})),
+        targets=(-2001, -2002),
+        skip_tags=frozenset({"ad"}),
+    ),
+    chats=frozenset({_SOURCE_ID}),
+)
 
 
 def _route(
@@ -932,3 +945,234 @@ async def test_a_chat_taken_out_of_a_target_and_put_back_is_read_there_as_new(
     )
 
     assert _by_target(client) == {-2001: [[2]], -2002: [[2]]}
+
+
+def _advert(message_id: int) -> types.Message:
+    message = _message(_SOURCE_ID, message_id=message_id)
+    message.text = Str("Half price today #ad")  # type: ignore[no-untyped-call]
+    return message
+
+
+@pytest.mark.parametrize(
+    ("route", "rule"),
+    [
+        pytest.param(_SKIPPING_ADS, "skip_tags #ad", id="skip-tags"),
+        pytest.param(
+            replace(
+                _NEWS,
+                route=_NEWS.route.model_copy(update={"only_patterns": (re.compile("release"),)}),
+            ),
+            "only_patterns",
+            id="only-patterns",
+        ),
+    ],
+)
+async def test_a_post_a_route_leaves_out_is_logged_once_sent_nowhere_and_not_read_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+    *,
+    route: ResolvedRoute,
+    rule: str,
+) -> None:
+    items = _albums(client, albums={1: [9, 10]})
+    items[10].caption = _advert(10).text
+    post = _advert(7)
+
+    with capture_logs() as logs:
+        await _hand_over(
+            client,
+            routes=[route],
+            deliveries=deliveries,
+            messages=[post, post, items[9], items[10]],
+        )
+
+    assert [
+        (log["message_ids"], log["route"], log["rule"]) for log in logs if log["event"] == "Reposting._put.skip"
+    ] == [
+        ([7], "news", rule),
+        ([9, 10], "news", rule),
+    ]
+
+    client.get_media_group.assert_awaited_once()
+
+    history[_SOURCE_ID] = [post, items[9], items[10]]
+
+    with capture_logs() as logs:
+        await _hand_over(
+            client,
+            routes=[route],
+            deliveries=deliveries,
+            messages=[post],
+        )
+
+    client.invoke.assert_not_awaited()
+    assert [log for log in logs if log["event"] == "Reposting._put.skip"] == []
+    assert client.get_chat_history.call_args_list[-1] == call(
+        _SOURCE_ID,
+        min_id=11,
+        reverse=True,
+    )
+
+
+@pytest.mark.parametrize("caught_up", [pytest.param(False, id="live"), pytest.param(True, id="caught-up")])
+async def test_a_target_shared_with_a_route_that_skips_gets_the_post_the_way_of_the_route_that_takes_it(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+    *,
+    caught_up: bool,
+) -> None:
+    routes = [
+        _SKIPPING_ADS,
+        _route(
+            "all",
+            chats=frozenset({_SOURCE_ID}),
+            targets=(-2002, -2003),
+            mode=Mode.COPY,
+        ),
+    ]
+
+    post = _advert(7)
+    for target in (-2001, -2002, -2003):
+        deliveries.move_cursor(
+            chat_id=_SOURCE_ID,
+            target=target,
+            message_id=6,
+        )
+
+    if caught_up:
+        history[_SOURCE_ID] = [post]
+
+    await _hand_over(
+        client,
+        routes=routes,
+        deliveries=deliveries,
+        messages=[] if caught_up else [post],
+    )
+
+    assert _forwards(client) == [
+        call(chat_id=-2002, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=True),
+        call(chat_id=-2003, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=True),
+    ]
+
+
+async def test_a_skip_behind_a_post_dropped_at_a_stop_leaves_the_cursor_before_that_post(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    async def wait_at_the_first_target(
+        query: raw.functions.messages.ForwardMessages,
+        *,
+        sleep_threshold: int,
+    ) -> None:
+        assert sleep_threshold == 0
+
+        # Ten minutes, so the stop comes first and drops the post.
+        if _chat_id(query.to_peer) == -2001:
+            raise FloodWait(value=600)
+
+    client.invoke.side_effect = wait_at_the_first_target
+
+    await _hand_over(
+        client,
+        routes=[_SKIPPING_ADS],
+        deliveries=deliveries,
+        messages=[_message(_SOURCE_ID, message_id=7), _advert(8)],
+    )
+
+    cursors = {
+        target: deliveries.cursor(
+            chat_id=_SOURCE_ID,
+            target=target,
+        )
+        for target in (-2001, -2002)
+    }
+
+    assert cursors == {-2001: 0, -2002: 8}
+
+
+async def test_a_route_that_does_not_read_the_chat_has_no_say_in_how_a_shared_target_gets_the_post(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    routes = [
+        _route(
+            "elsewhere",
+            chats=frozenset({_OTHER_SOURCE_ID}),
+            targets=(-2001,),
+        ),
+        _route(
+            "copies",
+            chats=frozenset({_SOURCE_ID}),
+            targets=(-2001,),
+            mode=Mode.COPY,
+        ),
+    ]
+
+    await _hand_over(
+        client,
+        routes=routes,
+        deliveries=deliveries,
+        messages=[_message(_SOURCE_ID)],
+    )
+
+    assert _forwards(client) == [
+        call(
+            chat_id=-2001,
+            from_chat_id=_SOURCE_ID,
+            message_ids=[7],
+            hide_sender_name=True,
+        ),
+    ]
+
+
+async def test_a_post_handed_over_again_goes_only_to_the_targets_that_do_not_have_it(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    deliveries.record(
+        chat_id=_SOURCE_ID,
+        message_ids=[7],
+        target=-2001,
+        status=Status.SENT,
+    )
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+        messages=[_message(_SOURCE_ID)],
+    )
+
+    assert _by_target(client) == {-2002: [[7]]}
+
+
+async def test_a_route_whose_targets_all_have_the_post_does_not_log_its_skip_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    for target in (-2001, -2002):
+        deliveries.record(
+            chat_id=_SOURCE_ID,
+            message_ids=[8],
+            target=target,
+            status=Status.SKIPPED,
+        )
+
+    archive = _route(
+        "archive",
+        chats=frozenset({_SOURCE_ID}),
+        targets=(-2003,),
+    )
+
+    with capture_logs() as logs:
+        await _hand_over(
+            client,
+            routes=[_SKIPPING_ADS, archive],
+            deliveries=deliveries,
+            messages=[_advert(8)],
+        )
+
+    assert [log for log in logs if log["event"] == "Reposting._put.skip"] == []
+    assert _by_target(client) == {-2003: [[8]]}
