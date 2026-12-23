@@ -153,6 +153,7 @@ async def test_a_new_post_goes_to_every_target_of_every_route_reading_its_chat(
         chats=frozenset({_OTHER_SOURCE_ID}),
         targets=(-2003,),
     )
+
     both = _route(
         "both",
         chats=frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}),
@@ -1176,3 +1177,98 @@ async def test_a_route_whose_targets_all_have_the_post_does_not_log_its_skip_aga
 
     assert [log for log in logs if log["event"] == "Reposting._put.skip"] == []
     assert _by_target(client) == {-2003: [[8]]}
+
+
+def _with_text(
+    message_id: int,
+    *,
+    text: str,
+    entities: list[raw.base.MessageEntity] | None = None,
+) -> types.Message:
+    message = _message(_SOURCE_ID, message_id=message_id)
+    message.raw = raw.types.Message(
+        id=message_id,
+        peer_id=raw.types.PeerChannel(channel_id=1),
+        date=0,
+        message=text,
+        entities=entities,
+    )
+
+    return message
+
+
+async def test_a_copy_whose_text_a_route_replaces_is_sent_anew_and_any_other_is_forwarded(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    mirror = ResolvedRoute(
+        route=Route(
+            name="mirror",
+            sources=Sources(chats=frozenset({_SOURCE_ID})),
+            targets=(-2001,),
+            mode=Mode.COPY,
+            replace_words={"Source": "Mirror"},
+        ),
+        chats=frozenset({_SOURCE_ID}),
+    )
+
+    await _hand_over(
+        client,
+        routes=[mirror],
+        deliveries=deliveries,
+        messages=[_with_text(7, text="From Source"), _with_text(8, text="Nothing to change")],
+    )
+
+    first, second = (sent_call.args[0] for sent_call in client.invoke.await_args_list)
+
+    assert isinstance(first, raw.functions.messages.SendMessage)
+    assert (first.message, _chat_id(first.peer)) == ("From Mirror", -2001)
+
+    assert isinstance(second, raw.functions.messages.ForwardMessages)
+    assert (second.id, second.drop_author) == ([8], True)
+
+
+async def test_a_post_sent_anew_to_two_targets_keeps_its_formatting_at_both(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    mirror = ResolvedRoute(
+        route=Route(
+            name="mirror",
+            sources=Sources(chats=frozenset({_SOURCE_ID})),
+            targets=(-2001, -2002),
+            mode=Mode.COPY,
+            replace_words={"Source": "Me"},
+        ),
+        chats=frozenset({_SOURCE_ID}),
+    )
+
+    italic = raw.types.MessageEntityItalic(
+        offset=12,
+        length=3,
+    )
+
+    await _hand_over(
+        client,
+        routes=[mirror],
+        deliveries=deliveries,
+        messages=[
+            _with_text(
+                7,
+                text="From Source now",
+                entities=[italic],
+            )
+        ],
+    )
+
+    shifted = raw.types.MessageEntityItalic(
+        offset=8,
+        length=3,
+    )
+
+    sent = [sent_call.args[0] for sent_call in client.invoke.await_args_list]
+
+    assert [(query.message, query.entities) for query in sent] == [
+        ("From Me now", [shifted]),
+        ("From Me now", [shifted]),
+    ]

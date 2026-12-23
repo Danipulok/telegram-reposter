@@ -14,10 +14,13 @@ routes:
 
   # Each chat in the account's chat folder "Art" is read, and each post is sent
   #  as a copy, with no "Forwarded from" header. The first time a chat is sent
-  #  there, its 3 newest posts go too.
+  #  there, its 3 newest posts go too. Each `@art_source` in a copy becomes
+  #  `@my_art`, and a "Source: ..." line is removed.
   - name: art
     sources:
       folders: [Art]
     targets: [-1009876543212]
     mode: copy
     initial_posts: 3
+    replace_words: {'@art_source': '@my_art'}
+    replace_patterns: {'(?m)^Source: .*\n?': ''}

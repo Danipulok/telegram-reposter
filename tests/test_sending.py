@@ -12,13 +12,18 @@ from pyrogram import raw
 from pyrogram.errors import BadMsgNotification, ChatWriteForbidden, FloodPremiumWait, FloodWait, SlowmodeWait
 from structlog.testing import capture_logs
 
-from telegram_reposter.config import Route, Sources
+from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.deliveries import Deliveries, Status
+from telegram_reposter.rewriting import Item
 from telegram_reposter.sending import Post, Sender
 from telegram_reposter.types import ChatIdType
 
 if TYPE_CHECKING:
     from pyrogram.errors.rpc_error import RPCError
+
+type _AnewQueryType = (
+    raw.functions.messages.SendMessage | raw.functions.messages.SendMedia | raw.functions.messages.SendMultiMedia
+)
 
 _SOURCE_ID: Final[int] = -1001
 
@@ -26,6 +31,44 @@ _NEWS: Final[Route] = Route(
     name="news",
     sources=Sources(chats=frozenset({_SOURCE_ID})),
     targets=(-2001, -2002),
+)
+
+_COPY: Final[Route] = Route(
+    name="copy",
+    sources=Sources(chats=frozenset({_SOURCE_ID})),
+    targets=(-2001,),
+    mode=Mode.COPY,
+)
+
+_PHOTO: Final[raw.types.Photo] = raw.types.Photo(
+    id=11,
+    access_hash=12,
+    file_reference=b"photo",
+    date=0,
+    sizes=[],
+    dc_id=2,
+)
+
+_VIDEO: Final[raw.types.Document] = raw.types.Document(
+    id=21,
+    access_hash=22,
+    file_reference=b"video",
+    date=0,
+    mime_type="video/mp4",
+    size=1,
+    dc_id=2,
+    attributes=[],
+)
+
+_INPUT_PHOTO: Final[raw.types.InputPhoto] = raw.types.InputPhoto(
+    id=11,
+    access_hash=12,
+    file_reference=b"photo",
+)
+
+_BOLD: Final[raw.types.MessageEntityBold] = raw.types.MessageEntityBold(
+    offset=0,
+    length=6,
 )
 
 
@@ -372,3 +415,342 @@ async def test_the_account_sends_one_post_at_a_time_across_targets(
             message_ids=[7],
         ),
     ]
+
+
+def _item(
+    media: raw.base.MessageMedia | None,
+    *,
+    text: str = "Mirror",
+) -> Item:
+    return Item(
+        media=media,
+        text=text,
+        entities=(_BOLD,),
+        invert_media=True,
+    )
+
+
+async def _send_anew(
+    client: MagicMock,
+    *,
+    deliveries: Deliveries,
+    items: tuple[Item, ...],
+) -> _AnewQueryType:
+    """The one request the sender made for a post with `items` to send anew."""
+    post = Post(
+        chat_id=_SOURCE_ID,
+        message_ids=tuple(range(7, 7 + len(items))),
+        target=-2001,
+        route=_COPY,
+        anew=items,
+    )
+
+    async with Sender.open(client, deliveries=deliveries) as sender:
+        sender.put(post)
+
+    [sent_call] = client.invoke.await_args_list
+    assert sent_call.kwargs == {"sleep_threshold": 0}
+    query: _AnewQueryType = sent_call.args[0]
+    return query
+
+
+@pytest.mark.parametrize(
+    ("media", "no_webpage"),
+    [
+        pytest.param(None, True, id="plain-text"),
+        pytest.param(
+            raw.types.MessageMediaWebPage(webpage=raw.types.WebPageEmpty(id=1)),
+            False,
+            id="text-with-preview",
+        ),
+    ],
+)
+async def test_a_text_sent_anew_is_one_message_with_its_entities(
+    client: MagicMock,
+    deliveries: Deliveries,
+    *,
+    media: raw.base.MessageMedia | None,
+    no_webpage: bool,
+) -> None:
+    query = await _send_anew(
+        client,
+        deliveries=deliveries,
+        items=(_item(media),),
+    )
+
+    assert query == raw.functions.messages.SendMessage(
+        peer=raw.types.InputPeerChannel(
+            channel_id=-2001,
+            access_hash=0,
+        ),
+        message="Mirror",
+        random_id=0,
+        no_webpage=no_webpage,
+        invert_media=True,
+        entities=[_BOLD],
+    )
+
+
+def _mention(message_id: int) -> raw.types.InputMessageEntityMentionName:
+    """A mention of user 5, named through the source message `message_id`."""
+    user = raw.types.InputUserFromMessage(
+        peer=raw.types.InputPeerChannel(
+            channel_id=_SOURCE_ID,
+            access_hash=0,
+        ),
+        msg_id=message_id,
+        user_id=5,
+    )
+
+    return raw.types.InputMessageEntityMentionName(
+        offset=0,
+        length=6,
+        user_id=user,
+    )
+
+
+@pytest.mark.parametrize(
+    ("media", "sent"),
+    [
+        pytest.param((None,), [[_mention(7)]], id="text"),
+        pytest.param((raw.types.MessageMediaPhoto(photo=_PHOTO),), [[_mention(7)]], id="photo-caption"),
+        pytest.param(
+            (raw.types.MessageMediaPhoto(photo=_PHOTO), raw.types.MessageMediaPhoto(photo=_PHOTO)),
+            [[], [_mention(8)]],
+            id="second-caption-of-an-album",
+        ),
+    ],
+)
+async def test_a_mention_of_a_user_with_no_username_names_the_user_through_its_own_source_message(
+    client: MagicMock,
+    *,
+    deliveries: Deliveries,
+    media: tuple[raw.base.MessageMedia | None, ...],
+    sent: list[list[raw.types.InputMessageEntityMentionName]],
+) -> None:
+    mention = raw.types.MessageEntityMentionName(
+        offset=0,
+        length=6,
+        user_id=5,
+    )
+
+    items = [
+        Item(
+            media=medium,
+            text="Mirror",
+            entities=(mention,) if index == len(media) - 1 else (),
+            invert_media=False,
+        )
+        for index, medium in enumerate(media)
+    ]
+
+    query = await _send_anew(
+        client,
+        deliveries=deliveries,
+        items=tuple(items),
+    )
+
+    if isinstance(query, raw.functions.messages.SendMultiMedia):
+        assert [single.entities for single in query.multi_media] == sent
+        return
+
+    assert [query.entities] == sent
+
+
+@pytest.mark.parametrize(
+    ("media", "sent"),
+    [
+        pytest.param(
+            raw.types.MessageMediaPhoto(
+                photo=_PHOTO,
+                spoiler=True,
+            ),
+            raw.types.InputMediaPhoto(
+                id=_INPUT_PHOTO,
+                spoiler=True,
+            ),
+            id="spoilered-photo",
+        ),
+        pytest.param(
+            raw.types.MessageMediaDocument(
+                document=_VIDEO,
+                video=True,
+                video_cover=_PHOTO,
+                video_timestamp=5,
+            ),
+            raw.types.InputMediaDocument(
+                id=raw.types.InputDocument(
+                    id=21,
+                    access_hash=22,
+                    file_reference=b"video",
+                ),
+                spoiler=None,
+                video_cover=_INPUT_PHOTO,
+                video_timestamp=5,
+            ),
+            id="video-with-its-cover-and-start",
+        ),
+        pytest.param(
+            raw.types.MessageMediaDocument(
+                document=_VIDEO,
+                video=True,
+                spoiler=True,
+            ),
+            raw.types.InputMediaDocument(
+                id=raw.types.InputDocument(
+                    id=21,
+                    access_hash=22,
+                    file_reference=b"video",
+                ),
+                spoiler=True,
+            ),
+            id="spoilered-video",
+        ),
+        pytest.param(
+            raw.types.MessageMediaPhoto(
+                photo=_PHOTO,
+                ttl_seconds=10,
+            ),
+            raw.types.InputMediaPhoto(
+                id=_INPUT_PHOTO,
+                ttl_seconds=10,
+            ),
+            id="self-destructing-photo",
+        ),
+        pytest.param(
+            raw.types.MessageMediaDocument(
+                document=_VIDEO,
+                video=True,
+                ttl_seconds=10,
+            ),
+            raw.types.InputMediaDocument(
+                id=raw.types.InputDocument(
+                    id=21,
+                    access_hash=22,
+                    file_reference=b"video",
+                ),
+                ttl_seconds=10,
+            ),
+            id="self-destructing-video",
+        ),
+        pytest.param(
+            raw.types.MessageMediaPhoto(
+                photo=_PHOTO,
+                live_photo=True,
+                video=_VIDEO,
+            ),
+            raw.types.InputMediaPhoto(
+                id=_INPUT_PHOTO,
+                live_photo=True,
+                video=raw.types.InputDocument(
+                    id=21,
+                    access_hash=22,
+                    file_reference=b"video",
+                ),
+            ),
+            id="live-photo-with-its-video",
+        ),
+    ],
+)
+async def test_media_sent_anew_keeps_its_spoiler_timer_and_video(
+    client: MagicMock,
+    deliveries: Deliveries,
+    *,
+    media: raw.base.MessageMedia,
+    sent: raw.base.InputMedia,
+) -> None:
+    query = await _send_anew(
+        client,
+        deliveries=deliveries,
+        items=(_item(media),),
+    )
+
+    assert query == raw.functions.messages.SendMedia(
+        peer=raw.types.InputPeerChannel(
+            channel_id=-2001,
+            access_hash=0,
+        ),
+        media=sent,
+        message="Mirror",
+        random_id=0,
+        invert_media=True,
+        entities=[_BOLD],
+    )
+
+
+async def test_an_album_sent_anew_is_one_request_with_every_item(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    photo = raw.types.MessageMediaPhoto(photo=_PHOTO)
+    video = raw.types.MessageMediaDocument(
+        document=_VIDEO,
+        video=True,
+    )
+
+    items = (_item(photo), _item(video, text=""))
+
+    query = await _send_anew(
+        client,
+        deliveries=deliveries,
+        items=items,
+    )
+
+    assert query == raw.functions.messages.SendMultiMedia(
+        peer=raw.types.InputPeerChannel(
+            channel_id=-2001,
+            access_hash=0,
+        ),
+        multi_media=[
+            raw.types.InputSingleMedia(
+                media=raw.types.InputMediaPhoto(
+                    id=_INPUT_PHOTO,
+                    spoiler=None,
+                ),
+                random_id=0,
+                message="Mirror",
+                entities=[_BOLD],
+            ),
+            raw.types.InputSingleMedia(
+                media=raw.types.InputMediaDocument(
+                    id=raw.types.InputDocument(
+                        id=21,
+                        access_hash=22,
+                        file_reference=b"video",
+                    ),
+                    spoiler=None,
+                ),
+                random_id=1,
+                message="",
+                entities=[_BOLD],
+            ),
+        ],
+        invert_media=True,
+    )
+
+
+async def test_media_that_cannot_be_sent_anew_fails_and_is_logged(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    paid = raw.types.MessageMediaPaidMedia(
+        stars_amount=1,
+        extended_media=[],
+    )
+
+    post = Post(
+        chat_id=_SOURCE_ID,
+        message_ids=(7,),
+        target=-2001,
+        route=_COPY,
+        anew=(_item(paid),),
+    )
+
+    with capture_logs() as logs:
+        async with Sender.open(client, deliveries=deliveries) as sender:
+            sender.put(post)
+
+    assert _statuses(store_file) == {-2001: {7: "failed"}}
+    assert [log["event"] for log in logs] == ["Sender._attempt.error"]
+    client.invoke.assert_not_awaited()

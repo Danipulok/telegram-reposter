@@ -54,6 +54,8 @@ routes:
                     "skip_patterns": [],
                     "skip_link_patterns": [],
                     "only_patterns": [],
+                    "replace_words": {},
+                    "replace_patterns": {},
                 },
                 {
                     "name": "art",
@@ -65,6 +67,8 @@ routes:
                     "skip_patterns": [],
                     "skip_link_patterns": [],
                     "only_patterns": [],
+                    "replace_words": {},
+                    "replace_patterns": {},
                 },
             ],
         }
@@ -90,6 +94,40 @@ routes:
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], skip_patterns: ['sale', '(promo']}\n",
             "routes.1.skip_patterns.2: Input should be a valid regular expression",
             id="broken-pattern",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], replace_words: {'@src': '@mine'}}\n",
+            "routes.1: Value error, replace_words and replace_patterns need `mode: copy`,"
+            " since a forward keeps the text as it is",
+            id="replacing-on-a-forwarding-route",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], replace_patterns: {'a': 'b'}}\n",
+            "routes.1: Value error, replace_words and replace_patterns need `mode: copy`,"
+            " since a forward keeps the text as it is",
+            id="replacing-patterns-on-a-forwarding-route",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], mode: copy, replace_words: {'': x}}\n",
+            "routes.1.replace_words..[key]: String should have at least 1 character",
+            id="empty-word",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], mode: copy,"
+            " replace_patterns: {'(a)': '\\g<2>'}}\n",
+            "routes.1.replace_patterns: Value error, (a): invalid group reference 2 at position 3",
+            id="replacement-naming-a-missing-group",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], mode: copy,"
+            " replace_patterns: {'(?P<src>a)': '\\g<name>'}}\n",
+            "routes.1.replace_patterns: Value error, (?P<src>a): unknown group name 'name'",
+            id="replacement-naming-an-unknown-group-name",
         ),
         pytest.param(
             "session: ../main\nroutes: []\n",
@@ -174,6 +212,8 @@ def test_the_example_config_loads() -> None:
                 "skip_patterns": (),
                 "skip_link_patterns": (re.compile(r"(?i)\butm_campaign=promo\b"),),
                 "only_patterns": (),
+                "replace_words": {},
+                "replace_patterns": {},
             },
             {
                 "name": "art",
@@ -185,6 +225,8 @@ def test_the_example_config_loads() -> None:
                 "skip_patterns": (),
                 "skip_link_patterns": (),
                 "only_patterns": (),
+                "replace_words": {"@art_source": "@my_art"},
+                "replace_patterns": {re.compile(r"(?m)^Source: .*\n?"): ""},
             },
         ),
     }

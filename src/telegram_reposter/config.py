@@ -2,10 +2,10 @@
 
 import re
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, override
+from typing import TYPE_CHECKING, Annotated, Self, override
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from telegram_reposter.types import ChatIdType, FolderNameType, RouteNameType
 
@@ -52,6 +52,21 @@ def _bare_tags(tags: frozenset[str]) -> frozenset[str]:
     return frozenset(tag.removeprefix("#").casefold() for tag in tags)
 
 
+def _valid_replacements(replacements: dict[re.Pattern[str], str]) -> dict[re.Pattern[str], str]:
+    # A replacement naming a group its pattern lacks would fail on the first post the pattern matches.
+    for pattern, replacement in replacements.items():
+        try:
+            pattern.sub(replacement, "")
+
+        # Neither is a `ValueError`, so pydantic would let them through without the route: `re.error` for a bad
+        #  reference, `IndexError` for an unknown group name.
+        except (re.error, IndexError) as er:
+            msg = f"{pattern.pattern}: {er}"
+            raise ValueError(msg) from er
+
+    return replacements
+
+
 class Route(_Model):
     name: RouteNameType
     sources: Sources
@@ -62,6 +77,18 @@ class Route(_Model):
     skip_patterns: tuple[re.Pattern[str], ...] = ()
     skip_link_patterns: tuple[re.Pattern[str], ...] = ()
     only_patterns: tuple[re.Pattern[str], ...] = ()
+    replace_words: dict[Annotated[str, Field(min_length=1)], str] = Field(default_factory=dict)
+    replace_patterns: Annotated[dict[re.Pattern[str], str], AfterValidator(_valid_replacements)] = Field(
+        default_factory=dict,
+    )
+
+    @model_validator(mode="after")
+    def _replace_only_copies(self) -> Self:
+        if (self.replace_words or self.replace_patterns) and self.mode is Mode.FORWARD:
+            msg: str = "replace_words and replace_patterns need `mode: copy`, since a forward keeps the text as it is"
+            raise ValueError(msg)
+
+        return self
 
 
 class Config(_Model):
