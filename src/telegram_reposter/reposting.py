@@ -1,7 +1,6 @@
 """Each new post of a chat a route reads, sent to every target of that route."""
 
 import asyncio
-from collections import deque
 from typing import TYPE_CHECKING, Final
 
 import structlog
@@ -11,13 +10,15 @@ from pyrogram.errors.rpc_error import RPCError
 from pyrogram.handlers import MessageHandler
 
 from telegram_reposter.config import Mode
+from telegram_reposter.deliveries import Status
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     import pyrogram
     from pyrogram import types
 
+    from telegram_reposter.deliveries import Deliveries
     from telegram_reposter.sources import ResolvedRoute
     from telegram_reposter.types import ChatIdType
 
@@ -37,19 +38,15 @@ REQUEST_ERRORS: Final[tuple[type[Exception], ...]] = (
     BadMsgNotification,
 )
 
-# In a burst, `kurigram` hands over a message of a private chat or basic group a second time.
-#  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1004-L1026
-_REMEMBERED_MESSAGES: Final[int] = 1000
-
 
 def add_reposting(
     client: pyrogram.Client,
     *,
     routes: Sequence[ResolvedRoute],
+    deliveries: Deliveries,
 ) -> None:
     """Send each new post of the chats `routes` read to their targets, from the next update on."""
     read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
-    handled: deque[tuple[ChatIdType, int]] = deque(maxlen=_REMEMBERED_MESSAGES)
 
     async def on_message(
         _client: pyrogram.Client,
@@ -64,11 +61,20 @@ def add_reposting(
         if message.automatic_forward and message.chat.type is not enums.ChatType.PRIVATE:
             return
 
-        key = (chat_id, message.id)
-        if key in handled:
-            return
+        # `kurigram` hands a message over twice in a burst, and an album item by item: the first row stops the rest.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1004-L1026
+        pending = {
+            target: resolved
+            for target, resolved in _targets(chat_id, routes=routes).items()
+            if not deliveries.is_handled(
+                chat_id=chat_id,
+                message_id=message.id,
+                target=target,
+            )
+        }
 
-        handled.append(key)
+        if not pending:
+            return
 
         message_ids: list[int] = [message.id]
         if message.media_group_id is not None:
@@ -89,13 +95,12 @@ def add_reposting(
 
                 return
 
-            handled.extend((chat_id, message_id) for message_id in message_ids)
-
         await _repost(
             client,
             chat_id=chat_id,
             message_ids=message_ids,
-            routes=routes,
+            targets=pending,
+            deliveries=deliveries,
         )
 
     client.add_handler(
@@ -123,48 +128,77 @@ async def _album_ids(
     return [item.id for item in album]
 
 
+def _targets(
+    chat_id: ChatIdType,
+    *,
+    routes: Sequence[ResolvedRoute],
+) -> dict[ChatIdType, ResolvedRoute]:
+    # Two routes reading one chat may share a target, which still gets the post once, the first route's way.
+    targets: dict[ChatIdType, ResolvedRoute] = {}
+    for resolved in routes:
+        if chat_id in resolved.chats:
+            for target in resolved.route.targets:
+                targets.setdefault(target, resolved)
+
+    return targets
+
+
 async def _repost(
     client: pyrogram.Client,
     *,
     chat_id: ChatIdType,
     message_ids: Sequence[int],
-    routes: Sequence[ResolvedRoute],
+    targets: Mapping[ChatIdType, ResolvedRoute],
+    deliveries: Deliveries,
 ) -> None:
-    log = _logger.bind(
-        chat_id=chat_id,
-        message_ids=message_ids,
-    )
+    for target, resolved in targets.items():
+        log = _logger.bind(
+            chat_id=chat_id,
+            message_ids=message_ids,
+            route=resolved.route.name,
+            target=target,
+            mode=resolved.route.mode,
+        )
 
-    # Two routes reading one chat may share a target, which still gets the post once.
-    served: set[ChatIdType] = set()
-    for resolved in routes:
-        if chat_id not in resolved.chats:
-            continue
+        deliveries.record(
+            chat_id=chat_id,
+            message_ids=message_ids,
+            target=target,
+            status=Status.SENDING,
+        )
 
-        for target in resolved.route.targets:
-            if target in served:
-                continue
-
-            served.add(target)
-            target_log = log.bind(
-                route=resolved.route.name,
-                target=target,
-                mode=resolved.route.mode,
+        # A forward without its author is Telegram's own copy: text, formatting, media and the album stay.
+        #  https://core.telegram.org/method/messages.forwardMessages
+        try:
+            await client.forward_messages(
+                chat_id=target,
+                from_chat_id=chat_id,
+                message_ids=message_ids,
+                hide_sender_name=resolved.route.mode is Mode.COPY,
             )
 
-            # A forward without its author is Telegram's own copy: text, formatting, media and the album stay.
-            #  https://core.telegram.org/method/messages.forwardMessages
-            try:
-                await client.forward_messages(
-                    chat_id=target,
-                    from_chat_id=chat_id,
-                    message_ids=message_ids,
-                    hide_sender_name=resolved.route.mode is Mode.COPY,
-                )
+        # A timeout comes after the request went out, so the post may be there: it stays `sending`, never sent twice.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L679-L696
+        except OSError:
+            log.exception("_repost.error")
 
-            # One target refusing or timing out leaves the rest of the targets still to be served.
-            except REQUEST_ERRORS:
-                target_log.exception("_repost.error")
+        # One target refusing leaves the rest of the targets still to be served.
+        except REQUEST_ERRORS:
+            deliveries.record(
+                chat_id=chat_id,
+                message_ids=message_ids,
+                target=target,
+                status=Status.FAILED,
+            )
 
-            else:
-                target_log.info("_repost.send")
+            log.exception("_repost.error")
+
+        else:
+            deliveries.record(
+                chat_id=chat_id,
+                message_ids=message_ids,
+                target=target,
+                status=Status.SENT,
+            )
+
+            log.info("_repost.send")

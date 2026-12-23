@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import re
 import sys
@@ -25,6 +24,7 @@ from structlog.testing import capture_logs
 
 from telegram_reposter import cli, sources
 from telegram_reposter.client import TelegramApp
+from telegram_reposter.config import Mode
 
 _ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -138,7 +138,21 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         client=client,
     )
     monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
-    idle = AsyncMock()
+
+    post = pyrogram.types.Message(
+        id=7,
+        chat=pyrogram.types.Chat(
+            id=-1002,
+            type=pyrogram.enums.ChatType.CHANNEL,
+        ),
+    )
+
+    async def hand_over_a_post() -> None:
+        handler = client.add_handler.call_args.args[0]
+        assert isinstance(handler, MessageHandler)
+        await handler.callback(client, post)
+
+    idle = AsyncMock(side_effect=hand_over_a_post)
     monkeypatch.setattr(pyrogram, "idle", idle)
 
     with capture_logs() as logs:
@@ -157,21 +171,20 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     client.__aexit__.assert_awaited_once()
 
     # The chat named in the route and the second chat of its folder.
-    assert logs == snapshot([{"routes": {"news": 2}, "event": "_run.ready", "log_level": "info"}])
-
-    handler = client.add_handler.call_args.args[0]
-    assert isinstance(handler, MessageHandler)
-
-    post = pyrogram.types.Message(
-        id=7,
-        chat=pyrogram.types.Chat(
-            id=-1002,
-            type=pyrogram.enums.ChatType.CHANNEL,
-        ),
+    assert logs == snapshot(
+        [
+            {"routes": {"news": 2}, "event": "_run.ready", "log_level": "info"},
+            {
+                "chat_id": -1002,
+                "message_ids": [7],
+                "route": "news",
+                "target": -1003,
+                "mode": Mode.FORWARD,
+                "event": "_repost.send",
+                "log_level": "info",
+            },
+        ]
     )
-
-    with capture_logs():
-        asyncio.run(handler.callback(client, post))
 
     client.forward_messages.assert_awaited_once_with(
         chat_id=-1003,
@@ -179,6 +192,8 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         message_ids=[7],
         hide_sender_name=False,
     )
+
+    assert (tmp_path / "account.deliveries.sqlite").is_file()
 
 
 def test_main_reads_the_arguments_and_the_environment(

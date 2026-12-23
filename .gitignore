@@ -3,3 +3,6 @@
 
 # Python bytecode.
 __pycache__/
+
+# The delivery store the reposter keeps beside its config, with its SQLite journal.
+*.deliveries.sqlite*

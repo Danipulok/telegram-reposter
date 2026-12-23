@@ -15,6 +15,7 @@ from pyrogram.errors import Unauthorized
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
+from telegram_reposter.deliveries import Deliveries
 from telegram_reposter.reposting import REQUEST_ERRORS, add_reposting
 from telegram_reposter.sources import resolve_routes
 
@@ -142,18 +143,24 @@ async def _run(
         workdir=config_path.parent,
     )
     session_file: Path = config_path.parent / f"{config.session}.session"
+    deliveries_file: Path = config_path.parent / f"{config.session}.deliveries.sqlite"
 
     try:
-        async with client:
-            routes = await resolve_routes(client, routes=config.routes)
-            add_reposting(client, routes=routes)
+        with Deliveries.open(deliveries_file) as deliveries:
+            async with client:
+                routes = await resolve_routes(client, routes=config.routes)
+                add_reposting(
+                    client,
+                    routes=routes,
+                    deliveries=deliveries,
+                )
 
-            _logger.info(
-                "_run.ready",
-                routes={resolved.route.name: len(resolved.chats) for resolved in routes},
-            )
-            # `kurigram` leaves `idle` unannotated.
-            await pyrogram.idle()  # type: ignore[no-untyped-call]
+                _logger.info(
+                    "_run.ready",
+                    routes={resolved.route.name: len(resolved.chats) for resolved in routes},
+                )
+                # `kurigram` leaves `idle` unannotated.
+                await pyrogram.idle()  # type: ignore[no-untyped-call]
 
     # Logged out from another device, expired, or the account was banned.
     except Unauthorized as er:

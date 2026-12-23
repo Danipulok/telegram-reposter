@@ -10,6 +10,7 @@ You list the chats to read and the chats to send to. While `telegram-reposter ru
 - Posts Telegram leaves out of its updates after a long disconnect are not fetched back.
 - When Telegram asks it to wait more than a minute before the next forward (`FLOOD_WAIT`), that target misses the post and `_repost.error` is logged. A shorter wait is waited out.
 - A target group in slow mode misses every post that comes before its wait ends, and `_repost.error` is logged.
+- A post a target refused, or whose send timed out or lost the connection, is not tried again there. One that timed out or lost the connection may have arrived, so it is never sent twice.
 
 ## Install
 
@@ -19,7 +20,7 @@ You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`g
 uv tool install --python 3.14 --exclude-newer "7 days" git+https://github.com/Danipulok/telegram-reposter
 ```
 
-To update it to the newest version, run `uv tool upgrade telegram-reposter`; to remove it, run `uv tool uninstall telegram-reposter`. Neither touches your config or session file.
+To update it to the newest version, run `uv tool upgrade telegram-reposter`; to remove it, run `uv tool uninstall telegram-reposter`. Neither touches your config, session file or `<session>.deliveries.sqlite`.
 
 ## Set up
 
@@ -64,11 +65,13 @@ The first start prints the banner of `kurigram`, the Telegram library it uses, t
 
 It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
 
+It keeps which post went to which target in `<session>.deliveries.sqlite` beside the config, so a post is sent to a target once, also across a restart. Stop it first, then delete that file, and the `-wal` and `-shm` files beside it if there are any, to forget which posts were sent: a post Telegram hands over again after that is sent again.
+
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
 - `_run.ready`: it started, with the number of chats each route reads.
 - `_repost.send`: a post went to a target, with `mode=forward` or `mode=copy`; an album is one post, so it logs one line.
-- `_repost.error`: a target refused a post (you cannot write there, or Telegram timed out), and the other targets still get it; or an album could not be read, and its next item tries again. This one also prints the traceback.
+- `_repost.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection), and the other targets still get it; or an album could not be read, and its next item tries again. This one also prints the traceback.
 
 ## Develop
 
