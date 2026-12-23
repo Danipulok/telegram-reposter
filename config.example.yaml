@@ -9,8 +9,10 @@ routes:
       chats: [-1001234567890, -1001234567891]
     targets: [-1009876543210, -1009876543211]
 
-  # Each chat in the account's chat folder "Art" is read.
+  # Each chat in the account's chat folder "Art" is read, and each post is sent
+  #  as a copy, with no "Forwarded from" header.
   - name: art
     sources:
       folders: [Art]
     targets: [-1009876543212]
+    mode: copy
