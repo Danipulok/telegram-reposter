@@ -171,18 +171,28 @@ async def _serve(
     deliveries: Deliveries,
 ) -> None:
     async with Sender.open(client, deliveries=deliveries) as sender:
-        add_reposting(
+        reposting = add_reposting(
             client,
             routes=routes,
             sender=sender,
+            deliveries=deliveries,
         )
 
         _logger.info(
             "_serve.ready",
             routes={resolved.route.name: len(resolved.chats) for resolved in routes},
         )
-        # `kurigram` leaves `idle` unannotated.
-        await pyrogram.idle()  # type: ignore[no-untyped-call]
+        # Only `idle` turns Ctrl+C and `SIGTERM` into a clean stop, so the catch-up runs beside it.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/utilities/idle.py#L83
+        async with asyncio.TaskGroup() as tasks:
+            catching_up = tasks.create_task(reposting.catch_up())
+
+            # `kurigram` leaves `idle` unannotated.
+            await pyrogram.idle()  # type: ignore[no-untyped-call]
+
+            # What it did not queue yet has no row and moved no cursor, so the next start reads it, unless its chat
+            #  was new at this start.
+            catching_up.cancel()
 
         # The posts `kurigram` received but did not hand over yet are queued before the queues close;
         #  leaving `async with client` would hand them over only after.

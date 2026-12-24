@@ -1,4 +1,4 @@
-"""Which source message went to which target, kept in a SQLite file so it outlives a restart."""
+"""Which source message went to which target, and how far each target read each chat, kept in a SQLite file."""
 
 import sqlite3
 from contextlib import closing, contextmanager
@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Self
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Collection, Generator, Mapping, Sequence
     from pathlib import Path
 
     from telegram_reposter.types import ChatIdType
@@ -16,15 +16,25 @@ __all__ = [
     "Status",
 ]
 
-_SCHEMA: Final[str] = """
-CREATE TABLE IF NOT EXISTS deliveries (
-    chat_id INTEGER NOT NULL,
-    message_id INTEGER NOT NULL,
-    target_id INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    PRIMARY KEY (chat_id, message_id, target_id)
-) STRICT, WITHOUT ROWID
-"""
+_SCHEMA: Final[tuple[str, ...]] = (
+    """
+    CREATE TABLE IF NOT EXISTS deliveries (
+        chat_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        target_id INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        PRIMARY KEY (chat_id, message_id, target_id)
+    ) STRICT, WITHOUT ROWID
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS cursors (
+        chat_id INTEGER NOT NULL,
+        target_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, target_id)
+    ) STRICT, WITHOUT ROWID
+    """,
+)
 
 
 class Status(StrEnum):
@@ -36,7 +46,7 @@ class Status(StrEnum):
 
 
 class Deliveries:
-    """One row per source message and target; any row means the message was handled for that target."""
+    """One row per source message and target, any row meaning it was handled there; one cursor per chat and target."""
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
@@ -53,7 +63,9 @@ class Deliveries:
             #  https://www.sqlite.org/pragma.html#pragma_synchronous
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("PRAGMA synchronous = NORMAL")
-            connection.execute(_SCHEMA)
+            for statement in _SCHEMA:
+                connection.execute(statement)
+
             yield cls(connection)
 
     def is_handled(
@@ -95,4 +107,40 @@ class Deliveries:
         self._connection.executemany(
             "DELETE FROM deliveries WHERE chat_id = ? AND message_id = ? AND target_id = ?",
             [(chat_id, message_id, target) for message_id in message_ids],
+        )
+
+    def cursor(
+        self,
+        *,
+        chat_id: ChatIdType,
+        target: ChatIdType,
+    ) -> int | None:
+        """The id of the chat's message `target` read up to, or `None` when it never read the chat."""
+        row = self._connection.execute(
+            "SELECT message_id FROM cursors WHERE chat_id = ? AND target_id = ?",
+            (chat_id, target),
+        ).fetchone()
+
+        return None if row is None else row[0]
+
+    def move_cursor(
+        self,
+        *,
+        chat_id: ChatIdType,
+        target: ChatIdType,
+        message_id: int,
+    ) -> None:
+        """Mark the chat read up to `message_id` for `target`; a cursor never moves back."""
+        self._connection.execute(
+            "INSERT INTO cursors VALUES (?, ?, ?)"
+            " ON CONFLICT (chat_id, target_id) DO UPDATE SET message_id = max(message_id, excluded.message_id)",
+            (chat_id, target, message_id),
+        )
+
+    def keep_cursors(self, targets: Mapping[ChatIdType, Collection[ChatIdType]]) -> None:
+        """Keep only the cursors of each chat to its `targets`, so a pair put back later reads as new."""
+        stored = self._connection.execute("SELECT chat_id, target_id FROM cursors").fetchall()
+        self._connection.executemany(
+            "DELETE FROM cursors WHERE chat_id = ? AND target_id = ?",
+            [(chat_id, target) for chat_id, target in stored if target not in targets.get(chat_id, ())],
         )

@@ -1,6 +1,6 @@
 import asyncio
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from typing import Final
 from unittest.mock import MagicMock, _Call, call
@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, _Call, call
 import pytest
 from inline_snapshot import snapshot
 from pyrogram import enums, raw, types
-from pyrogram.errors import ChatWriteForbidden
+from pyrogram.errors import ChatWriteForbidden, FloodWait
 from pyrogram.handlers import MessageHandler
 from structlog.testing import capture_logs
 
@@ -29,6 +29,7 @@ def _route(
     chats: frozenset[int],
     targets: tuple[int, ...],
     mode: Mode = Mode.FORWARD,
+    initial_posts: int = 0,
 ) -> ResolvedRoute:
     return ResolvedRoute(
         route=Route(
@@ -36,6 +37,7 @@ def _route(
             sources=Sources(chats=chats),
             targets=targets,
             mode=mode,
+            initial_posts=initial_posts,
         ),
         chats=chats,
     )
@@ -70,37 +72,30 @@ def _message(
     )
 
 
-def _handler(
-    client: MagicMock,
-    *,
-    routes: list[ResolvedRoute],
-    sender: Sender,
-) -> MessageHandler:
-    add_reposting(
-        client,
-        routes=routes,
-        sender=sender,
-    )
-
-    handler = client.add_handler.call_args.args[0]
-    assert isinstance(handler, MessageHandler)
-    return handler
-
-
 async def _hand_over(
     client: MagicMock,
     *,
     routes: list[ResolvedRoute],
     deliveries: Deliveries,
-    messages: Sequence[types.Message],
+    messages: Sequence[types.Message] = (),
+    held: Sequence[types.Message] = (),
 ) -> None:
-    """Hand `messages` to the handler one by one, then stop, which sends what they queued."""
+    """Hand `held` to the handler, catch up, hand `messages` over one by one, then stop, which sends what is queued."""
     async with Sender.open(client, deliveries=deliveries) as sender:
-        handler = _handler(
+        reposting = add_reposting(
             client,
             routes=routes,
             sender=sender,
+            deliveries=deliveries,
         )
+
+        handler = client.add_handler.call_args.args[0]
+        assert isinstance(handler, MessageHandler)
+
+        for message in held:
+            await handler.callback(client, message)
+
+        await reposting.catch_up()
 
         for message in messages:
             await handler.callback(client, message)
@@ -190,10 +185,10 @@ async def test_a_copy_route_sends_the_post_without_its_author_and_logs_its_mode(
         call(chat_id=-2003, from_chat_id=_SOURCE_ID, message_ids=[7], hide_sender_name=True),
     ]
 
-    assert [(log["event"], log["target"], log["mode"]) for log in logs] == [
-        ("Sender._attempt.send", -2001, "forward"),
-        ("Sender._attempt.send", -2002, "forward"),
-        ("Sender._attempt.send", -2003, "copy"),
+    assert [(log["target"], log["mode"]) for log in logs if log["event"] == "Sender._attempt.send"] == [
+        (-2001, "forward"),
+        (-2002, "forward"),
+        (-2003, "copy"),
     ]
 
 
@@ -310,7 +305,7 @@ async def test_a_message_handed_over_again_is_sent_once_also_after_a_restart(
 
 
 @pytest.mark.parametrize(
-    ("message", "handled"),
+    ("message", "sent"),
     [
         pytest.param(_message(_SOURCE_ID), True, id="post"),
         pytest.param(
@@ -321,22 +316,21 @@ async def test_a_message_handed_over_again_is_sent_once_also_after_a_restart(
         pytest.param(_message(_SOURCE_ID, scheduled=True), False, id="scheduled-post"),
     ],
 )
-async def test_only_published_posts_are_handled(
+async def test_only_published_posts_are_sent(
     client: MagicMock,
     deliveries: Deliveries,
     *,
     message: types.Message,
-    handled: bool,
+    sent: bool,
 ) -> None:
-    async with Sender.open(client, deliveries=deliveries) as sender:
-        handler = _handler(
-            client,
-            routes=[_NEWS],
-            sender=sender,
-        )
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+        messages=[message],
+    )
 
-        assert handler.filters is not None
-        assert await handler.filters(client, message) is handled
+    assert len(_forwards(client)) == (2 if sent else 0)
 
 
 async def test_an_error_outside_a_request_stops_the_tool(
@@ -491,12 +485,21 @@ async def test_two_albums_whose_items_interleave_stay_apart(
     }
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(TimeoutError("Request timed out"), id="timed-out"),
+        pytest.param(ValueError("The message doesn't belong to a media group"), id="deleted"),
+    ],
+)
 async def test_an_album_whose_read_fails_is_read_again_at_its_next_item(
     client: MagicMock,
     deliveries: Deliveries,
+    *,
+    error: Exception,
 ) -> None:
     items = _albums(client, albums={1: [7, 8, 9]})
-    client.get_media_group.side_effect = [TimeoutError("Request timed out"), [items[7], items[8], items[9]]]
+    client.get_media_group.side_effect = [error, [items[7], items[8], items[9]]]
 
     with capture_logs() as logs:
         await _hand_over(
@@ -506,14 +509,16 @@ async def test_an_album_whose_read_fails_is_read_again_at_its_next_item(
             messages=[items[7], items[8], items[9]],
         )
 
-    assert logs[0] == snapshot(
-        {
-            "chat_id": -1001,
-            "message_ids": [7],
-            "exc_info": True,
-            "event": "on_message.error",
-            "log_level": "error",
-        }
+    assert [log for log in logs if log["event"] == "Reposting._take.error"] == snapshot(
+        [
+            {
+                "chat_id": -1001,
+                "message_ids": [7],
+                "exc_info": True,
+                "event": "Reposting._take.error",
+                "log_level": "error",
+            }
+        ]
     )
 
     assert _sent(client) == {_SOURCE_ID: {7: 2, 8: 2, 9: 2}}
@@ -547,5 +552,383 @@ async def test_an_album_read_that_does_not_return_is_cut_at_the_flood_wait_limit
                 messages=[items[7]],
             )
 
-    assert [log["event"] for log in logs] == ["on_message.error"]
+    assert [log["event"] for log in logs] == ["Reposting.catch_up.end", "Reposting._take.error"]
     client.invoke.assert_not_awaited()
+
+
+_OTHER: Final[ResolvedRoute] = _route(
+    "other",
+    chats=frozenset({_OTHER_SOURCE_ID}),
+    targets=(-2003,),
+)
+
+
+def _posts(
+    chat_id: int,
+    *,
+    message_ids: Sequence[int],
+    media_group_id: int | None = None,
+) -> list[types.Message]:
+    return [
+        _message(
+            chat_id,
+            message_id=message_id,
+            media_group_id=media_group_id,
+        )
+        for message_id in message_ids
+    ]
+
+
+_PINNED: Final[types.Message] = _message(
+    _SOURCE_ID,
+    message_id=10,
+    service=enums.MessageServiceType.PINNED_MESSAGE,
+)
+
+
+async def test_the_posts_made_while_stopped_are_sent_in_order_after_the_last_one_sent(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+        messages=_posts(_SOURCE_ID, message_ids=[7]),
+    )
+
+    history[_SOURCE_ID] = [
+        *_posts(_SOURCE_ID, message_ids=[7]),
+        *_posts(
+            _SOURCE_ID,
+            message_ids=[8, 9],
+            media_group_id=1,
+        ),
+        _PINNED,
+        *_posts(_SOURCE_ID, message_ids=[11]),
+    ]
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {
+        -2001: [[7], [8, 9], [11]],
+        -2002: [[7], [8, 9], [11]],
+    }
+
+    # Both targets, new at the first start, share one read for where they start; the second start reads only
+    #  what came after the post sent last.
+    assert client.get_chat_history.call_args_list == [
+        call(_SOURCE_ID),
+        call(
+            _SOURCE_ID,
+            min_id=1,
+            reverse=True,
+        ),
+        call(
+            _SOURCE_ID,
+            min_id=8,
+            reverse=True,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("initial_posts", "sent"),
+    [
+        pytest.param(0, [], id="none"),
+        pytest.param(1, [[11]], id="an-album-just-before"),
+        pytest.param(2, [[8, 9], [11]], id="an-album-counts-once"),
+        pytest.param(5, [[5], [8, 9], [11]], id="more-than-the-chat-has"),
+    ],
+)
+async def test_a_target_new_to_a_chat_gets_the_newest_initial_posts_of_its_route(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+    *,
+    initial_posts: int,
+    sent: list[list[int]],
+) -> None:
+    history[_SOURCE_ID] = [
+        *_posts(_SOURCE_ID, message_ids=[5]),
+        *_posts(
+            _SOURCE_ID,
+            message_ids=[8, 9],
+            media_group_id=1,
+        ),
+        _PINNED,
+        *_posts(_SOURCE_ID, message_ids=[11]),
+    ]
+
+    # A target that read the chat before, up to 4, gets everything after it.
+    deliveries.move_cursor(
+        chat_id=_SOURCE_ID,
+        target=-2003,
+        message_id=4,
+    )
+
+    await _hand_over(
+        client,
+        routes=[
+            _route(
+                "new",
+                chats=frozenset({_SOURCE_ID}),
+                targets=(-2001,),
+                initial_posts=initial_posts,
+            ),
+            _route(
+                "known",
+                chats=frozenset({_SOURCE_ID}),
+                targets=(-2003,),
+            ),
+            _route(
+                "new-with-none",
+                chats=frozenset({_SOURCE_ID}),
+                targets=(-2002,),
+            ),
+        ],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client).get(-2001, []) == sent
+    assert -2002 not in _by_target(client)
+    assert _by_target(client)[-2003] == [[5], [8, 9], [11]]
+
+
+async def test_a_chat_only_a_route_with_no_targets_reads_keeps_the_others_going(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[3])
+
+    await _hand_over(
+        client,
+        routes=[
+            _NEWS,
+            _route(
+                "paused",
+                chats=frozenset({_OTHER_SOURCE_ID}),
+                targets=(),
+            ),
+        ],
+        deliveries=deliveries,
+        messages=_posts(_SOURCE_ID, message_ids=[5]),
+    )
+
+    assert _by_target(client) == {-2001: [[5]], -2002: [[5]]}
+
+
+async def test_a_chat_with_no_new_post_at_its_first_read_is_not_read_as_new_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_SOURCE_ID] = _posts(
+        _SOURCE_ID,
+        message_ids=[3, 4],
+        media_group_id=1,
+    )
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+    )
+
+    history[_SOURCE_ID] += _posts(_SOURCE_ID, message_ids=[5])
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {-2001: [[5]], -2002: [[5]]}
+
+
+async def test_a_post_dropped_at_a_stop_is_sent_at_the_next_start(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    waited: set[ChatIdType] = set()
+
+    async def wait_once_at_the_first_target(
+        query: raw.functions.messages.ForwardMessages,
+        *,
+        sleep_threshold: int,
+    ) -> None:
+        assert sleep_threshold == 0
+
+        target = _chat_id(query.to_peer)
+        if target == -2001 and target not in waited:
+            waited.add(target)
+
+            # Ten minutes, so the stop comes first and drops the post.
+            raise FloodWait(value=600)
+
+    client.invoke.side_effect = wait_once_at_the_first_target
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+        messages=_posts(_SOURCE_ID, message_ids=[7]),
+    )
+
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[7])
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+    )
+
+    # The first forward to -2001 was the one refused.
+    assert _by_target(client) == {-2001: [[7], [7]], -2002: [[7]]}
+
+
+async def test_a_live_post_waits_behind_the_posts_every_chat_made_while_stopped(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    both = _route(
+        "both",
+        chats=frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}),
+        targets=(-2003,),
+    )
+
+    for chat_id in (_SOURCE_ID, _OTHER_SOURCE_ID):
+        deliveries.move_cursor(
+            chat_id=chat_id,
+            target=-2003,
+            message_id=1,
+        )
+
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[2, 3])
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[4])
+
+    # 5 and 6 came after their chats were read, and 3 also came live while its chat was read.
+    await _hand_over(
+        client,
+        routes=[both],
+        deliveries=deliveries,
+        held=[
+            *_posts(_OTHER_SOURCE_ID, message_ids=[5]),
+            *_posts(_SOURCE_ID, message_ids=[3]),
+            *_posts(_SOURCE_ID, message_ids=[6]),
+        ],
+    )
+
+    assert [(_chat_id(query.from_peer), query.id) for query in _queries(client)] == [
+        (_OTHER_SOURCE_ID, [4]),
+        (_SOURCE_ID, [2]),
+        (_SOURCE_ID, [3]),
+        (_OTHER_SOURCE_ID, [5]),
+        (_SOURCE_ID, [6]),
+    ]
+
+
+async def test_a_chat_that_cannot_be_read_keeps_what_it_posted_while_stopped_for_the_next_start(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[1])
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[1])
+
+    await _hand_over(
+        client,
+        routes=[_NEWS, _OTHER],
+        deliveries=deliveries,
+    )
+
+    history[_SOURCE_ID] += _posts(_SOURCE_ID, message_ids=[3])
+    history[_OTHER_SOURCE_ID] += _posts(_OTHER_SOURCE_ID, message_ids=[2])
+    read = client.get_chat_history.side_effect
+
+    async def refuse_the_news_chat(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        if chat_id == _SOURCE_ID:
+            raise FloodWait(value=600)
+
+        async for message in read(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    client.get_chat_history.side_effect = refuse_the_news_chat
+
+    with capture_logs() as logs:
+        await _hand_over(
+            client,
+            routes=[_NEWS, _OTHER],
+            deliveries=deliveries,
+            messages=_posts(_SOURCE_ID, message_ids=[10]),
+        )
+
+    assert [
+        (log["event"], log.get("chat_id"), log.get("behind")) for log in logs if log["event"].startswith("Reposting.")
+    ] == [
+        ("Reposting.catch_up.error", _SOURCE_ID, None),
+        ("Reposting.catch_up.end", None, [_SOURCE_ID]),
+    ]
+
+    history[_SOURCE_ID] += _posts(_SOURCE_ID, message_ids=[10])
+    client.get_chat_history.side_effect = read
+
+    await _hand_over(
+        client,
+        routes=[_NEWS, _OTHER],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {
+        -2001: [[10], [3]],
+        -2002: [[10], [3]],
+        -2003: [[2]],
+    }
+
+
+async def test_a_chat_taken_out_of_a_target_and_put_back_is_read_there_as_new(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[1])
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+        messages=_posts(_SOURCE_ID, message_ids=[2]),
+    )
+
+    await _hand_over(
+        client,
+        routes=[_OTHER],
+        deliveries=deliveries,
+    )
+
+    history[_SOURCE_ID] += _posts(_SOURCE_ID, message_ids=[2, 3, 4])
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {-2001: [[2]], -2002: [[2]]}
