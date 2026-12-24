@@ -45,7 +45,7 @@ class Post:
     """A source message, or the ids of one album, bound for one target the way `route` sends it.
 
     Once settled it moves the target's cursor in its chat, unless `moves_cursor` is off because older posts of the chat
-    were not read.
+    were not read. A `skipped` post, which a filter of `route` left out, is settled without a request.
     """
 
     chat_id: ChatIdType
@@ -53,6 +53,7 @@ class Post:
     target: ChatIdType
     route: Route
     moves_cursor: bool = True
+    skipped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +174,11 @@ class Sender:
         # The target still waits, so a request would only be refused.
         if post.target in self._waiting_at_stop:
             log.warning("Sender._deliver.drop")
+            return
+
+        # Settled in turn, so the cursor never passes an older post of the target still waiting.
+        if post.skipped:
+            self._settle(post, status=Status.SKIPPED)
             return
 
         while (seconds := await self._attempt(post, log=log)) is not None:

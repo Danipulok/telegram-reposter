@@ -38,17 +38,23 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    ```
 
    - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
-   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode` and `initial_posts`. The `name` is your label for the route, shown in the logs.
+   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`, `initial_posts` and the filters below. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders, written exactly as Telegram shows them, capital letters included; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
-   - `targets`: chat ids every new post goes to.
+   - `targets`: chat ids every new post goes to, unless a filter below leaves it out.
    - `mode`: `forward` (the default) keeps the "Forwarded from" header; `copy` sends the post as your own message, with the same text, formatting, media and album.
-   - `initial_posts`: how many of a chat's newest posts a target gets the first time the route sends that chat there, `0` by default; an album counts as one post. From then on the target gets every post of the chat, also those made while it was stopped. A chat taken out of every route sending to a target, or a target taken out, starts over this way when it is put back.
+   - `initial_posts`: how many of a chat's newest posts a target gets the first time the route sends that chat there, `0` by default; an album counts as one post, and so does a post a filter leaves out, so fewer may arrive. From then on the target gets every post of the chat no filter leaves out, also those made while it was stopped. A chat taken out of every route sending to a target, or a target taken out, starts over this way when it is put back.
+   - `skip_tags`: hashtags whose posts the route leaves out, in any case: `skip_tags: [ad]` leaves out a post tagged `#ad` or `#AD`, but not `#adventure`. Write a tag without the `#`, or in quotes (`'#ad'`): in YAML a `#` starts a comment.
+   - `skip_patterns`: [Python regular expressions](https://docs.python.org/3/library/re.html#regular-expression-syntax); a post whose text or caption one of them finds is left out. Case counts unless the pattern starts with `(?i)`.
+   - `skip_link_patterns`: the same, searched in the address of each link of the post, the ones shown as text included. The links of the buttons under a post are not searched.
+   - `only_patterns`: the same, but the route sends only a post whose text or caption one of them finds.
+
+   A filter reads the whole post: the captions of every item of an album. It does not read a rich message (a post built of blocks, such as headings and lists), so `skip_*` sends one and `only_patterns` leaves it out. A post left out stays left out: loosening a filter later does not send it. Put a pattern in single quotes, so YAML keeps its `\` as it is: `skip_patterns: ['\bsale\b']`.
 
    Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 
    Put a name in quotes when it looks like a number, a yes or no, or nothing (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as one of those, not as text.
 
-   A chat is never both read and sent to: a source chat that is also a target of any route is skipped. Two routes reading one chat and sharing a target send it the post once, the way the route listed first sends it (forward or copy). The automatic forward Telegram makes of a channel post into its discussion group is not sent: read the channel itself for its posts.
+   A chat is never both read and sent to: a source chat that is also a target of any route is skipped. Two routes reading one chat and sharing a target send it the post once, the way the first listed route that does not leave it out sends it (forward or copy). The automatic forward Telegram makes of a channel post into its discussion group is not sent: read the channel itself for its posts.
 
    A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`. Copy it without the `#`: in YAML a `#` starts a comment, so the config fails to load.
 
@@ -71,9 +77,10 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 - `_serve.ready`: it started, with the number of chats each route reads. New posts wait until `Reposting.catch_up.end`.
 - `Reposting.catch_up.error`: a chat could not be read at start; its new posts are still sent, and what it posted while stopped is sent at the next start, unless it was never read before. This one also prints the traceback.
 - `Reposting.catch_up.end`: everything posted while it was stopped is queued, and the new posts that waited go out after it; `behind` lists the chats it could not read.
+- `Reposting._put.skip`: a route left a post out, with the `rule` that did it, such as `skip_tags #ad`. A target only this route sends to does not get the post.
 - `Sender._attempt.send`: a post went to a target, with `mode=forward` or `mode=copy`; an album is one post, so it logs one line.
 - `Sender._deliver.retry`: Telegram asked it to wait `seconds` before the next post to a target (`FLOOD_WAIT`, or slow mode in a group); that target's posts wait, the other targets still get theirs, and the post is sent again after the wait.
-- `Sender._deliver.drop`: it was stopped while a target waited, so that post is sent there at the next start.
+- `Sender._deliver.drop`: it was stopped while a target waited, so that post goes there, or is left out, at the next start.
 - `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection), and the other targets still get it. This one also prints the traceback.
 - `Reposting._take.error`: a new album could not be read, or was deleted, and its next item tries again. This one also prints the traceback.
 

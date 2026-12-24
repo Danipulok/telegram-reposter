@@ -50,6 +50,10 @@ routes:
                     "targets": [-1002],
                     "mode": "forward",
                     "initial_posts": 0,
+                    "skip_tags": [],
+                    "skip_patterns": [],
+                    "skip_link_patterns": [],
+                    "only_patterns": [],
                 },
                 {
                     "name": "art",
@@ -57,6 +61,10 @@ routes:
                     "targets": [-1004, -1005],
                     "mode": "forward",
                     "initial_posts": 0,
+                    "skip_tags": [],
+                    "skip_patterns": [],
+                    "skip_link_patterns": [],
+                    "only_patterns": [],
                 },
             ],
         }
@@ -76,6 +84,12 @@ routes:
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], initial_posts: -1}\n",
             "routes.1.initial_posts: Input should be greater than or equal to 0",
             id="negative-initial-posts",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], skip_patterns: ['sale', '(promo']}\n",
+            "routes.1.skip_patterns.2: Input should be a valid regular expression",
+            id="broken-pattern",
         ),
         pytest.param(
             "session: ../main\nroutes: []\n",
@@ -156,6 +170,10 @@ def test_the_example_config_loads() -> None:
                 "targets": (-1009876543210, -1009876543211),
                 "mode": "forward",
                 "initial_posts": 0,
+                "skip_tags": frozenset({"ad", "promo"}),
+                "skip_patterns": (),
+                "skip_link_patterns": (re.compile(r"(?i)\butm_campaign=promo\b"),),
+                "only_patterns": (),
             },
             {
                 "name": "art",
@@ -163,6 +181,10 @@ def test_the_example_config_loads() -> None:
                 "targets": (-1009876543212,),
                 "mode": "copy",
                 "initial_posts": 3,
+                "skip_tags": frozenset(),
+                "skip_patterns": (),
+                "skip_link_patterns": (),
+                "only_patterns": (),
             },
         ),
     }

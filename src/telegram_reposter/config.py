@@ -1,10 +1,11 @@
 """The YAML config: one account and the routes it serves."""
 
+import re
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, override
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from telegram_reposter.types import ChatIdType, FolderNameType, RouteNameType
 
@@ -47,12 +48,20 @@ class Mode(StrEnum):
     COPY = "copy"
 
 
+def _bare_tags(tags: frozenset[str]) -> frozenset[str]:
+    return frozenset(tag.removeprefix("#").casefold() for tag in tags)
+
+
 class Route(_Model):
     name: RouteNameType
     sources: Sources
     targets: tuple[ChatIdType, ...]
     mode: Mode = Mode.FORWARD
     initial_posts: Annotated[int, Field(ge=0)] = 0
+    skip_tags: Annotated[frozenset[str], AfterValidator(_bare_tags)] = frozenset()
+    skip_patterns: tuple[re.Pattern[str], ...] = ()
+    skip_link_patterns: tuple[re.Pattern[str], ...] = ()
+    only_patterns: tuple[re.Pattern[str], ...] = ()
 
 
 class Config(_Model):
