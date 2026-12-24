@@ -114,11 +114,11 @@ async def test_a_route_reads_its_chats_and_its_folders_chats_it_is_in_but_no_rou
     resolved = await resolve_routes(account.client, routes=[news, art, plain])
 
     # `-1009` is the news route's target, so the art route, which reads the News folder too, skips it;
-    #  the account has left `-1004`, which the Art folder still lists, and `-1007` restricts forwarding;
-    #  `777` is a private chat.
+    #  the account has left `-1004`, which the Art folder still lists; `-1007` restricts forwarding and is read
+    #  all the same; `777` is a private chat.
     assert resolved == (
         ResolvedRoute(route=news, chats=frozenset({-1000, -1001, -1002})),
-        ResolvedRoute(route=art, chats=frozenset({-1001, -1002, -1003, 777})),
+        ResolvedRoute(route=art, chats=frozenset({-1001, -1002, -1003, -1007, 777})),
         ResolvedRoute(route=plain, chats=frozenset({-1005})),
     )
 
@@ -178,8 +178,8 @@ async def test_a_route_whose_folders_hold_only_targets_is_refused(monkeypatch: p
 
     assert (
         str(raised.value)
-        == "route 'art' has nothing to read: it lists no chat or folder, or every chat it lists is a target,"
-        " one the account left, or one that restricts forwarding"
+        == "route 'art' has nothing to read: it lists no chat or folder, or every chat it lists is a target"
+        " or one the account left"
     )
 
 
@@ -218,23 +218,6 @@ async def test_a_dialog_of_a_chat_the_account_is_no_longer_in_is_refused(
         await resolve_routes(account.client, routes=[_NEWS])
 
 
-async def test_a_source_that_restricts_forwarding_is_refused_but_a_target_is_not(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(sources, "read_folder_chats", _no_folders)
-    account = _Account(
-        member={
-            _Chat(-1001, has_protected_content=True),
-            _Chat(-1002, has_protected_content=True),
-        }
-    )
-
-    with pytest.raises(ConfigError) as raised:
-        await resolve_routes(account.client, routes=[_NEWS])
-
-    assert str(raised.value) == "these chats restrict forwarding, so their posts cannot be sent: -1001"
-
-
 async def test_every_route_that_reads_no_chat_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources, "read_folder_chats", _no_folders)
     routes = [
@@ -251,7 +234,7 @@ async def test_every_route_that_reads_no_chat_is_named(monkeypatch: pytest.Monke
         await resolve_routes(account.client, routes=routes)
 
     assert str(raised.value).splitlines() == [
-        f"route {name!r} has nothing to read: it lists no chat or folder, or every chat it lists is a target,"
-        " one the account left, or one that restricts forwarding"
+        f"route {name!r} has nothing to read: it lists no chat or folder, or every chat it lists is a target"
+        " or one the account left"
         for name in ("art", "music")
     ]

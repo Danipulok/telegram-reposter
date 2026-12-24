@@ -1239,6 +1239,28 @@ async def test_a_copy_whose_text_a_route_replaces_is_sent_anew_and_any_other_is_
     assert (second.id, second.drop_author) == ([8], True)
 
 
+async def test_a_protected_post_on_a_forwarding_route_is_sent_anew_to_every_target(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    message = _with_text(7, text="Source")
+    message.has_protected_content = True
+
+    await _hand_over(
+        client,
+        routes=[_NEWS],
+        deliveries=deliveries,
+        messages=[message],
+    )
+
+    sent = [sent_call.args[0] for sent_call in client.invoke.await_args_list]
+
+    assert [(type(query), _chat_id(query.peer), query.message) for query in sent] == [
+        (raw.functions.messages.SendMessage, -2001, "Source"),
+        (raw.functions.messages.SendMessage, -2002, "Source"),
+    ]
+
+
 async def test_a_post_sent_anew_to_two_targets_keeps_its_formatting_at_both(
     client: MagicMock,
     deliveries: Deliveries,

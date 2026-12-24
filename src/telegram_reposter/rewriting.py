@@ -39,11 +39,16 @@ _NOTHING: Final[FormattedText] = FormattedText(text="")
 
 @dataclass(frozen=True, slots=True)
 class Item:
-    """One message of a post to send anew: the source's media, and its text as the route makes it."""
+    """One message of a post to send anew: the source's media, and its text as the route makes it.
+
+    `download_from` is the source message when its chat restricts forwarding, so its photo or document is downloaded
+    and uploaded again.
+    """
 
     media: raw.base.MessageMedia | None
     text: FormattedText
     invert_media: bool
+    download_from: types.Message | None = None
 
 
 def rewritten(
@@ -52,24 +57,34 @@ def rewritten(
     messages: Sequence[types.Message],
     chance: random.Random,
 ) -> tuple[Item, ...]:
-    """`messages` as `route` sends them anew; nothing when it changes no text or formatting, or the post is protected.
+    """`messages` as `route` sends them anew; nothing when it changes no text or formatting of a post that can be
+    forwarded, or the post is protected and cannot be sent anew.
 
     A template goes on the first message with text, the first one when none has, and only on a post that can be sent
     anew; any other is copied as it is.
     """
-    if not route.replace_words and not route.replace_patterns and route.template is None:
+    # A channel that restricts forwarding sets it on itself, and its posts read `noforwards=False`; a bot sets it on
+    #  each message.
+    chat = messages[0].chat
+    protected: bool = bool(chat is not None and chat.has_protected_content) or any(
+        message.has_protected_content for message in messages
+    )
+
+    if not protected and not route.replace_words and not route.replace_patterns and route.template is None:
         return ()
 
     # `kurigram` keeps the message it parsed from, typed as optional though it sets it on every message it reads.
     #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/message.py#L1058
     sources: list[raw.types.Message] = [message.raw for message in messages]  # type: ignore[misc]
-    # A protected post goes the forwarding way, where Telegram refuses it, never out as a new message.
+    sendable = all(is_sendable_anew(source) for source in sources)
+
+    # A protected post that cannot be sent anew goes the forwarding way, where Telegram refuses it.
     #  https://core.telegram.org/method/messages.forwardMessages
-    if any(source.noforwards for source in sources):
+    if protected and not sendable:
         return ()
 
     texts = [_replaced(route, source=source) for source in sources]
-    if route.template is not None and all(is_sendable_anew(source) for source in sources):
+    if route.template is not None and sendable:
         first = next((index for index, text in enumerate(texts) if text.text), 0)
         texts[first] = _templated(
             route.template,
@@ -78,7 +93,7 @@ def rewritten(
             chance=chance,
         )
 
-    if all(
+    if not protected and all(
         text.text == source.message and text.entities == tuple(source.entities or ())
         for text, source in zip(texts, sources, strict=True)
     ):
@@ -89,8 +104,9 @@ def rewritten(
             media=source.media,
             text=text,
             invert_media=bool(source.invert_media),
+            download_from=message if protected else None,
         )
-        for text, source in zip(texts, sources, strict=True)
+        for text, source, message in zip(texts, sources, messages, strict=True)
     )
 
 

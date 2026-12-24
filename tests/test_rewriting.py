@@ -5,6 +5,7 @@ import pytest
 from pyrogram import enums, raw, types
 
 from telegram_reposter.config import Mode, Route, Sources
+from telegram_reposter.formatted import FormattedText
 from telegram_reposter.rewriting import Item, rewritten
 
 _PHOTO: Final[raw.types.MessageMediaPhoto] = raw.types.MessageMediaPhoto(
@@ -105,6 +106,7 @@ def _message(
 
     return types.Message(
         id=7,
+        has_protected_content=noforwards,
         raw=source,
     )
 
@@ -342,12 +344,91 @@ def test_a_post_the_replacements_do_not_change_is_left_as_it_is() -> None:
     assert items == ()
 
 
-def test_a_protected_post_is_never_sent_anew() -> None:
-    route = _route(words={"Source": "Mirror"})
+def _protected_by_its_chat() -> types.Message:
+    message = _message("Source", media=_PHOTO)
+    message.chat = types.Chat(
+        id=-1001234567890,
+        type=enums.ChatType.CHANNEL,
+        has_protected_content=True,
+    )
+
+    return message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param(
+            _message(
+                "Source",
+                media=_PHOTO,
+                noforwards=True,
+            ),
+            id="message",
+        ),
+        pytest.param(_protected_by_its_chat(), id="chat"),
+    ],
+)
+def test_a_protected_post_is_sent_anew_from_its_download_even_unchanged(message: types.Message) -> None:
+    items = rewritten(
+        _route(),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert items == (
+        Item(
+            media=_PHOTO,
+            text=FormattedText(text="Source"),
+            invert_media=False,
+            download_from=message,
+        ),
+    )
+
+
+def test_an_album_one_of_whose_messages_is_protected_downloads_every_file() -> None:
+    first = _message("Source", media=_PHOTO)
+    second = _message(
+        "",
+        media=_PHOTO,
+        noforwards=True,
+    )
 
     items = rewritten(
-        route,
+        _route(),
+        messages=[first, second],
+        chance=random.Random(0),
+    )
+
+    assert [item.download_from for item in items] == [first, second]
+
+
+def test_a_protected_post_gets_its_template() -> None:
+    items = rewritten(
+        _route(template=_BOLD_SIGNATURE),
         messages=[_message("Source", noforwards=True)],
+        chance=random.Random(0),
+    )
+
+    assert [item.text.text for item in items] == ["Source\n\nMine"]
+
+
+def test_a_protected_post_that_cannot_be_sent_anew_is_left_to_the_forward() -> None:
+    items = rewritten(
+        _route(words={"Source": "Mirror"}),
+        messages=[
+            _message(
+                "Source",
+                media=raw.types.MessageMediaGeo(
+                    geo=raw.types.GeoPoint(
+                        long=1.0,
+                        lat=2.0,
+                        access_hash=3,
+                    ),
+                ),
+                noforwards=True,
+            ),
+        ],
         chance=random.Random(0),
     )
 
@@ -370,9 +451,10 @@ def test_an_album_is_sent_anew_whole_with_its_media_when_one_caption_changes() -
         chance=random.Random(0),
     )
 
-    assert [(item.media, item.text.text, item.invert_media) for item in items] == [
-        (_PHOTO, "Mirror", True),
-        (_PHOTO, "", False),
+    # A chat that lets posts be forwarded keeps its files where they are, with nothing to download.
+    assert [(item.media, item.text.text, item.invert_media, item.download_from) for item in items] == [
+        (_PHOTO, "Mirror", True, None),
+        (_PHOTO, "", False, None),
     ]
 
 
@@ -704,7 +786,6 @@ def test_an_album_with_no_caption_gets_the_template_on_its_first_item() -> None:
             id="poll",
         ),
         pytest.param(_rich(), id="rich-message"),
-        pytest.param(_message("Source", noforwards=True), id="protected"),
     ],
 )
 def test_a_post_that_cannot_be_sent_anew_is_copied_without_its_template(message: types.Message) -> None:

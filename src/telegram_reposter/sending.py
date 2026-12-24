@@ -1,13 +1,17 @@
 """Each target's posts, sent one by one in the order they came, so a wait on one target holds no other."""
 
 import asyncio
+import copy
+import dataclasses
+import tempfile
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final, Self
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Final, Self, cast
 
 import structlog
 from pyrogram import raw
-from pyrogram.errors import BadMsgNotification, FloodPremiumWait, FloodWait, SlowmodeWait
+from pyrogram.errors import BadMsgNotification, FileReferenceExpired, FloodPremiumWait, FloodWait, SlowmodeWait
 from pyrogram.errors.rpc_error import RPCError
 
 from telegram_reposter.config import Mode
@@ -18,6 +22,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
     import pyrogram
+    from pyrogram import types
 
     from telegram_reposter.config import Route
     from telegram_reposter.deliveries import Deliveries
@@ -55,6 +60,14 @@ REQUEST_ERRORS: Final[tuple[type[Exception], ...]] = (
 _SEND_ERRORS: Final[tuple[type[Exception], ...]] = (*REQUEST_ERRORS, ValueError)
 
 _NOTHING: Final[FormattedText] = FormattedText(text="")
+
+# A document with none of these is a file, shown as one.
+_PLAYED_ATTRIBUTES: Final[tuple[type[raw.base.DocumentAttribute], ...]] = (
+    raw.types.DocumentAttributeVideo,
+    raw.types.DocumentAttributeAudio,
+    raw.types.DocumentAttributeAnimated,
+    raw.types.DocumentAttributeSticker,
+)
 
 # Taken where the app config lacks a key or cannot be read, as Telegram's spec says to; its example gives the caption
 #  ones: https://core.telegram.org/api/config#client-configuration
@@ -128,8 +141,8 @@ class Post:
 
     Once settled it moves the target's cursor in its chat, unless `moves_cursor` is off because older posts of the chat
     were not read. A `skipped` post, which a filter of `route` left out, is settled without a request. A post
-    with `anew` items, whose text or formatting the replacements or the template of `route` changed, is sent as new
-    messages instead of a forward.
+    with `anew` items, whose text or formatting the replacements or the template of `route` changed or whose chat
+    restricts forwarding, is sent as new messages instead of a forward.
     """
 
     chat_id: ChatIdType
@@ -152,9 +165,11 @@ class _Key:
 
 @dataclass(slots=True)
 class _Progress:
-    """How far a post got: its requests, built on the first attempt, how many of them went out, how many times the
-    connection was lost, and whether it was lost while a request was out, so that request may have arrived."""
+    """How far a post got: its items with each protected file uploaded again, its requests, built on the first attempt
+    once every item is uploaded, how many of them went out, how many times the connection was lost, and whether it was
+    lost while a request was out, so that request may have arrived."""
 
+    items: list[Item] = field(default_factory=list)
     requests: list[_RequestType] | None = None
     sent: int = 0
     lost: int = 0
@@ -268,7 +283,8 @@ class Sender:
             message_ids=list(post.message_ids),
             route=post.route.name,
             target=post.target,
-            mode=post.route.mode,
+            # A post sent anew is a copy, also on a forwarding route, which copies a protected chat's posts.
+            mode=Mode.COPY if post.anew else post.route.mode,
         )
 
         # The target still waits, so a request would only be refused.
@@ -329,6 +345,9 @@ class Sender:
     ) -> int | None:
         """Send what is left of `post`; the seconds its target asks to wait, or `None` once the post is settled."""
         try:
+            # Outside the turn, so a large file moving for this target holds no other target's text or forward.
+            await self._upload(post, progress=progress)
+
             async with self._turn:
                 self._record(post, status=Status.SENDING)
                 await self._send(post, progress=progress)
@@ -374,6 +393,103 @@ class Sender:
 
         return True
 
+    async def _upload(
+        self,
+        post: Post,
+        *,
+        progress: _Progress,
+    ) -> None:
+        """Take the items of `post` one by one from the first not taken yet, each protected file uploaded again."""
+        for item in post.anew[len(progress.items) :]:
+            uploaded = await self._uploaded(
+                item,
+                chat_id=post.chat_id,
+                target=post.target,
+            )
+
+            progress.items.append(uploaded)
+
+    async def _uploaded(
+        self,
+        item: Item,
+        *,
+        chat_id: ChatIdType,
+        target: ChatIdType,
+    ) -> Item:
+        """`item` with its file downloaded into a directory of its own, removed once the upload ends, and uploaded
+        again, where its chat, `chat_id`, restricts forwarding."""
+        media = item.media
+        if item.download_from is None or not isinstance(
+            media,
+            raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument,
+        ):
+            return item
+
+        with tempfile.TemporaryDirectory() as directory:
+            # A name of our own, since the sender's may hold a character Windows refuses, such as `?`; the reader
+            #  sees the name the document's attributes carry.
+            #  https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file
+            path = await self._downloaded(
+                item.download_from,
+                media=media,
+                chat_id=chat_id,
+                file_name=str(Path(directory) / "file"),
+            )
+
+            file = await self._client.save_file(path)
+
+        uploaded = await self._client.invoke(
+            raw.functions.messages.UploadMedia(
+                # `resolve_peer` returns `None` only for a `None` id, as in `_forward`.
+                peer=await self._client.resolve_peer(target),  # type: ignore[arg-type]
+                media=_input_upload(media, file=file),
+            ),
+            sleep_threshold=0,
+        )
+
+        return dataclasses.replace(item, media=_swapped(media, uploaded=uploaded))
+
+    async def _downloaded(
+        self,
+        message: types.Message,
+        *,
+        media: raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument,
+        chat_id: ChatIdType,
+        file_name: str,
+    ) -> str:
+        """The path `message`'s file, `media`, is downloaded to, read again from the chat `chat_id` once its reference
+        expired."""
+        try:
+            path = await self._client.download_media(
+                message,
+                file_name=file_name,
+            )
+
+        # A file reference expires after a while, so a post that waited long in the queue reads its message again.
+        #  https://core.telegram.org/api/file-references
+        except FileReferenceExpired:
+            fresh = await self._client.get_messages(
+                chat_id=chat_id,
+                message_ids=message.id,
+            )
+
+            # A deleted message reads back as a `MessageEmpty`, with no `media`, and an edit may have swapped the file,
+            #  which the copy would carry with the queued file's attributes, so either fails the post.
+            #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/message.py#L2495-L2502
+            #  https://core.telegram.org/method/messages.editMessage
+            if fresh is None or _file_id(getattr(fresh.raw, "media", None)) != _file_id(media):
+                raise
+
+            path = await self._client.download_media(
+                fresh,
+                file_name=file_name,
+            )
+
+        # A list comes only of paid media, never sent anew, and `None` only of a download its progress callback
+        #  stops, and none is passed.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1317-L1323
+        return cast("str", path)
+
     async def _send(
         self,
         post: Post,
@@ -382,7 +498,9 @@ class Sender:
     ) -> None:
         """Send the requests of `post` in order, from the first one not sent yet."""
         if progress.requests is None:
-            progress.requests = await self._anew(post) if post.anew else [await self._forward(post)]
+            progress.requests = (
+                await self._anew(post, items=progress.items) if post.anew else [await self._forward(post)]
+            )
 
         for request in progress.requests[progress.sent :]:
             # `invoke` sleeps a flood wait of up to `sleep_threshold` while holding the turn of every target;
@@ -408,15 +526,20 @@ class Sender:
             drop_author=post.route.mode is Mode.COPY,
         )
 
-    async def _anew(self, post: Post) -> list[_RequestType]:
+    async def _anew(
+        self,
+        post: Post,
+        *,
+        items: list[Item],
+    ) -> list[_RequestType]:
         """The new messages of `post`: its media with their captions, then each caption too long for its media, then
         a text too long for one message, cut into pieces."""
         # `resolve_peer` returns `None` only for a `None` id, as in `_forward`.
         peer: raw.base.InputPeer = await self._client.resolve_peer(post.target)  # type: ignore[assignment]
         source: raw.base.InputPeer = await self._client.resolve_peer(post.chat_id)  # type: ignore[assignment]
 
-        first = post.anew[0]
-        if len(post.anew) == 1 and (first.media is None or isinstance(first.media, raw.types.MessageMediaWebPage)):
+        first = items[0]
+        if len(items) == 1 and (first.media is None or isinstance(first.media, raw.types.MessageMediaWebPage)):
             return [
                 raw.functions.messages.SendMessage(
                     peer=peer,
@@ -434,17 +557,18 @@ class Sender:
                 for index, piece in enumerate(first.text.split(self._limits.message))
             ]
 
-        captions = [item.text if len(item.text.text) <= self._limits.caption else _NOTHING for item in post.anew]
+        captions = [item.text if len(item.text.text) <= self._limits.caption else _NOTHING for item in items]
         requests: list[_RequestType] = [
             self._media(
                 post,
+                items=items,
                 peer=peer,
                 source=source,
                 captions=captions,
             ),
         ]
 
-        for message_id, item, caption in zip(post.message_ids, post.anew, captions, strict=True):
+        for message_id, item, caption in zip(post.message_ids, items, captions, strict=True):
             if caption is not item.text:
                 requests.extend(
                     raw.functions.messages.SendMessage(
@@ -467,13 +591,14 @@ class Sender:
         self,
         post: Post,
         *,
+        items: list[Item],
         peer: raw.base.InputPeer,
         source: raw.base.InputPeer,
         captions: list[FormattedText],
     ) -> raw.functions.messages.SendMedia | raw.functions.messages.SendMultiMedia:
-        if len(post.anew) > 1:
+        if len(items) > 1:
             album: list[raw.types.InputSingleMedia] = []
-            for message_id, item, caption in zip(post.message_ids, post.anew, captions, strict=True):
+            for message_id, item, caption in zip(post.message_ids, items, captions, strict=True):
                 single = raw.types.InputSingleMedia(
                     media=_input_media(item.media),
                     random_id=self._client.rnd_id(),
@@ -490,10 +615,10 @@ class Sender:
             return raw.functions.messages.SendMultiMedia(
                 peer=peer,
                 multi_media=album,
-                invert_media=post.anew[0].invert_media,
+                invert_media=items[0].invert_media,
             )
 
-        item = post.anew[0]
+        item = items[0]
         return raw.functions.messages.SendMedia(
             peer=peer,
             media=_input_media(item.media),
@@ -568,6 +693,62 @@ def _input_media(media: raw.base.MessageMedia | None) -> raw.types.InputMediaPho
         )
 
     msg = f"{type(media).__name__} cannot be sent anew"
+    raise ValueError(msg)
+
+
+def _input_upload(
+    media: raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument,
+    *,
+    file: raw.base.InputFile,
+) -> raw.types.InputMediaUploadedPhoto | raw.types.InputMediaUploadedDocument:
+    """A downloaded file to upload as the photo or document `media` holds, with the document's kind and name."""
+    if isinstance(media, raw.types.MessageMediaPhoto):
+        return raw.types.InputMediaUploadedPhoto(file=file)
+
+    if isinstance(media.document, raw.types.Document):
+        attributes = media.document.attributes
+        # Without these flags Telegram turns a silent video into a GIF and a video or GIF sent as a file into a player.
+        #  https://core.telegram.org/constructor/inputMediaUploadedDocument
+        return raw.types.InputMediaUploadedDocument(
+            file=file,
+            mime_type=media.document.mime_type,
+            attributes=attributes,
+            nosound_video=not any(
+                isinstance(attribute, raw.types.DocumentAttributeAnimated) for attribute in attributes
+            ),
+            force_file=not any(isinstance(attribute, _PLAYED_ATTRIBUTES) for attribute in attributes),
+        )
+
+    msg = f"{type(media.document).__name__} cannot be uploaded again"
+    raise ValueError(msg)
+
+
+def _file_id(media: raw.base.MessageMedia | None) -> int | None:
+    if isinstance(media, raw.types.MessageMediaPhoto) and media.photo is not None:
+        return media.photo.id
+
+    if isinstance(media, raw.types.MessageMediaDocument) and media.document is not None:
+        return media.document.id
+
+    return None
+
+
+def _swapped(
+    media: raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument,
+    *,
+    uploaded: raw.base.MessageMedia,
+) -> raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument:
+    """`media` with its spoiler and timer, holding the file Telegram made of the upload."""
+    swapped = copy.copy(media)
+    if isinstance(swapped, raw.types.MessageMediaPhoto) and isinstance(uploaded, raw.types.MessageMediaPhoto):
+        swapped.photo = uploaded.photo
+        return swapped
+
+    if isinstance(swapped, raw.types.MessageMediaDocument) and isinstance(uploaded, raw.types.MessageMediaDocument):
+        swapped.document = uploaded.document
+        return swapped
+
+    msg = f"Telegram made {type(uploaded).__name__} of an upload of {type(media).__name__}"
     raise ValueError(msg)
 
 
