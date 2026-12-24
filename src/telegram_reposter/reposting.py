@@ -11,6 +11,7 @@ from pyrogram import enums
 from pyrogram.handlers import MessageHandler
 
 from telegram_reposter.filters import refusal
+from telegram_reposter.rewriting import rewritten
 from telegram_reposter.sending import REQUEST_ERRORS, Post
 
 if TYPE_CHECKING:
@@ -265,6 +266,7 @@ class Reposting:
                 route=chosen.resolved.route,
                 moves_cursor=chat_id not in self._behind,
                 skipped=chosen.rule is not None,
+                anew=rewritten(chosen.resolved.route, messages=messages),
             )
 
             self._sender.put(post)

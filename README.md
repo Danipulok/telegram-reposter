@@ -2,7 +2,7 @@
 
 Forward new Telegram posts into other chats from your own account.
 
-You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself. Each start first sends what those chats posted while it was stopped. A route can send copies instead, with no "Forwarded from" header.
+You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself. Each start first sends what those chats posted while it was stopped. A route can send copies instead, with no "Forwarded from" header, and change words in them.
 
 ## What it does not do yet
 
@@ -38,7 +38,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    ```
 
    - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
-   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`, `initial_posts` and the filters below. The `name` is your label for the route, shown in the logs.
+   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`, `initial_posts`, the filters and the replacements below. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders, written exactly as Telegram shows them, capital letters included; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to, unless a filter below leaves it out.
    - `mode`: `forward` (the default) keeps the "Forwarded from" header; `copy` sends the post as your own message, with the same text, formatting, media and album.
@@ -47,8 +47,12 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    - `skip_patterns`: [Python regular expressions](https://docs.python.org/3/library/re.html#regular-expression-syntax); a post whose text or caption one of them finds is left out. Case counts unless the pattern starts with `(?i)`.
    - `skip_link_patterns`: the same, searched in the address of each link of the post, the ones shown as text included. The links of the buttons under a post are not searched.
    - `only_patterns`: the same, but the route sends only a post whose text or caption one of them finds.
+   - `replace_words`: words to change in each copy, written as `old: new`, such as `replace_words: {'@their_channel': '@my_channel'}`. Each word is found as written, capital letters included.
+   - `replace_patterns`: the same with regular expressions, `pattern: replacement`; the replacement may name a group of the pattern, as `\1` or `\g<name>`, and an empty one removes what the pattern finds: `replace_patterns: {'(?m)^Source: .*\n?': ''}` removes each line starting with `Source: `.
 
    A filter reads the whole post: the captions of every item of an album. It does not read a rich message (a post built of blocks, such as headings and lists), so `skip_*` sends one and `only_patterns` leaves it out. A post left out stays left out: loosening a filter later does not send it. Put a pattern in single quotes, so YAML keeps its `\` as it is: `skip_patterns: ['\bsale\b']`.
+
+   The two `replace_*` keys need `mode: copy`. The words go first, then the patterns, each in the order of the config, and each is found in the whole text or caption, across bold and links. What you replace keeps the formatting around it: a replaced word in bold stays bold, and formatting that covered only a removed part goes with it. A post they change is sent as a new message, an album as a new album, so it loses the buttons under it and, on an account without Telegram Premium, its custom emoji. A post whose media cannot be sent that way, such as paid media, is not sent and logs `Sender._attempt.error`. A post they do not change is copied as it is. The filters read the text before the replacements.
 
    Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 
@@ -81,7 +85,7 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 - `Sender._attempt.send`: a post went to a target, with `mode=forward` or `mode=copy`; an album is one post, so it logs one line.
 - `Sender._deliver.retry`: Telegram asked it to wait `seconds` before the next post to a target (`FLOOD_WAIT`, or slow mode in a group); that target's posts wait, the other targets still get theirs, and the post is sent again after the wait.
 - `Sender._deliver.drop`: it was stopped while a target waited, so that post goes there, or is left out, at the next start.
-- `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection), and the other targets still get it. This one also prints the traceback.
+- `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection), and the other targets still get it; or a post `replace_*` changed has media that cannot be sent as a new message, and no target gets it. This one also prints the traceback.
 - `Reposting._take.error`: a new album could not be read, or was deleted, and its next item tries again. This one also prints the traceback.
 
 ## Develop
