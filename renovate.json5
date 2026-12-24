@@ -1,0 +1,63 @@
+// Renovate opens the dependency updates, and GitHub's auto-merge lands the ones marked `automerge` below
+//  once the checks the `main` ruleset requires pass.
+//  https://github.com/renovatebot/renovate/blob/945744bd8793d1cdc31df2bd000ea201d03b12d9/docs/usage/configuration-options.md?plain=1#L4306-L4311
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+
+  extends: [
+    "config:recommended",
+
+    // A tag can be moved to another commit by the action's owner; a commit hash cannot.
+    "helpers:pinGitHubActionDigests",
+  ],
+
+  automergeStrategy: "merge-commit",
+
+  // `uv` refuses to lock a release newer than `tool.uv.exclude-newer` in `pyproject.toml`, so a
+  //  younger update would fail to lock. Keep both in sync.
+  minimumReleaseAge: "7 days",
+
+  // By default a new release inside a `>=` range changes nothing, so no update would ever come.
+  //  https://github.com/renovatebot/renovate/blob/945744bd8793d1cdc31df2bd000ea201d03b12d9/lib/modules/manager/pep621/range.ts#L9-L11
+  //  https://github.com/renovatebot/renovate/blob/945744bd8793d1cdc31df2bd000ea201d03b12d9/docs/usage/configuration-options.md?plain=1#L4837
+  pep621: {
+    rangeStrategy: "update-lockfile",
+  },
+
+  // `uv lock --upgrade` moves every package as far as its range allows, a new major of a `>=`
+  //  dependency too, so this pull request waits for a person. It has no release date to wait on,
+  //  and `uv` keeps to `exclude-newer` by itself.
+  //  https://github.com/renovatebot/renovate/blob/945744bd8793d1cdc31df2bd000ea201d03b12d9/docs/usage/key-concepts/minimum-release-age.md?plain=1#L688-L698
+  lockFileMaintenance: {
+    enabled: true,
+    schedule: ["before 5am on the first day of the month"],
+    minimumReleaseAge: null,
+  },
+
+  packageRules: [
+    {
+      matchUpdateTypes: ["minor", "patch", "digest", "pinDigest"],
+      automerge: true,
+    },
+    {
+      // Pinned exactly in `pyproject.toml`: any release may change what it returns.
+      matchPackageNames: ["kurigram"],
+      automerge: false,
+    },
+    {
+      // The `python-version` of `actions/setup-python`: the benchmarks stay on the Python chosen for them.
+      matchManagers: ["github-actions"],
+      matchDepNames: ["python"],
+      enabled: false,
+    },
+  ],
+
+  // A fix for a known vulnerability, from the OSV database, opens as its own
+  //  pull request once it is old enough to lock.
+  osvVulnerabilityAlerts: true,
+  vulnerabilityAlerts: {
+    labels: ["security"],
+    // Keep in sync with the `minimumReleaseAge` above.
+    minimumReleaseAge: "7 days",
+  },
+}

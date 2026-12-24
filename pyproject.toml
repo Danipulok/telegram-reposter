@@ -89,7 +89,7 @@ include = [
 
 [tool.uv]
 # A release must be a week old before it is locked, so a hijacked upload is usually yanked first.
-#  Mirrored as `cooldown.default-days` in `.github/dependabot.yml`, keep in sync.
+#  Mirrored as the two `"7 days"` `minimumReleaseAge` values in `renovate.json5`, keep in sync.
 #  https://docs.astral.sh/uv/concepts/resolution/#dependency-cooldowns
 exclude-newer = "7 days"
 

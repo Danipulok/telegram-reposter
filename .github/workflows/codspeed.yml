@@ -1,6 +1,7 @@
 name: CodSpeed
 
-# Reports how each pull request changes the speed of `benchmarks/`; not a required check, so it never blocks a merge.
+# Reports how each pull request changes the speed of `benchmarks/`. A slower result shows only in CodSpeed's own check, which `main` does not require; a broken run fails the required `Benchmarks` job.
+#  https://codspeed.io/docs/features/performance-checks
 on:
   push:
     branches: [main]
