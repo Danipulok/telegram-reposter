@@ -2,6 +2,7 @@ import logging
 import re
 import sys
 from collections.abc import AsyncGenerator, Collection, Mapping
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -11,6 +12,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pyrogram
 import pytest
 from inline_snapshot import snapshot
+from pyrogram import raw
+from pyrogram.dispatcher import Dispatcher
 from pyrogram.errors import (
     ApiIdInvalid,
     AuthKeyInvalid,
@@ -84,18 +87,30 @@ async def _dialogs(*, from_archive: bool) -> AsyncGenerator[SimpleNamespace]:
         )
 
 
-def _client() -> MagicMock:
-    client = MagicMock(spec=pyrogram.Client)
+@pytest.fixture
+def client(client: MagicMock) -> MagicMock:
+    """The shared client double, with three channels in its dialogs and a dispatcher to stop."""
     client.get_dialogs.side_effect = _dialogs
+    client.dispatcher = MagicMock(spec=Dispatcher)
+
     return client
+
+
+@dataclass(frozen=True, slots=True)
+class _Build:
+    """One `build_client` call."""
+
+    session: str
+    app: TelegramApp
+    workdir: Path
 
 
 def _use_client(
     monkeypatch: pytest.MonkeyPatch,
     *,
     client: MagicMock,
-) -> list[tuple[str, TelegramApp, Path]]:
-    built: list[tuple[str, TelegramApp, Path]] = []
+) -> list[_Build]:
+    built: list[_Build] = []
 
     def record_build(
         session: str,
@@ -103,7 +118,14 @@ def _use_client(
         app: TelegramApp,
         workdir: Path,
     ) -> MagicMock:
-        built.append((session, app, workdir))
+        build = _Build(
+            session=session,
+            app=app,
+            workdir=workdir,
+        )
+
+        built.append(build)
+
         return client
 
     monkeypatch.setattr(cli, "build_client", record_build)
@@ -130,9 +152,9 @@ async def _two_chats(
 def test_run_forwards_the_routes_with_the_session_beside_the_config(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    client: MagicMock,
 ) -> None:
     config = _write_config(tmp_path)
-    client = _client()
     built = _use_client(
         monkeypatch,
         client=client,
@@ -147,13 +169,18 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         ),
     )
 
-    async def hand_over_a_post() -> None:
+    async def hand_over_a_post(*, clear_handlers: bool) -> None:
+        assert not clear_handlers
+
         handler = client.add_handler.call_args.args[0]
         assert isinstance(handler, MessageHandler)
         await handler.callback(client, post)
 
-    idle = AsyncMock(side_effect=hand_over_a_post)
+    idle = AsyncMock()
     monkeypatch.setattr(pyrogram, "idle", idle)
+
+    # A post `kurigram` received before the stop reaches the handler only once the stop began.
+    client.dispatcher.stop.side_effect = hand_over_a_post
 
     with capture_logs() as logs:
         cli.command(
@@ -165,7 +192,14 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         api_id=94575,
         api_hash="0123abcd",
     )
-    assert built == [("account", app, tmp_path)]
+
+    assert built == [
+        _Build(
+            session="account",
+            app=app,
+            workdir=tmp_path,
+        ),
+    ]
 
     idle.assert_awaited_once()
     client.__aexit__.assert_awaited_once()
@@ -173,24 +207,32 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     # The chat named in the route and the second chat of its folder.
     assert logs == snapshot(
         [
-            {"routes": {"news": 2}, "event": "_run.ready", "log_level": "info"},
+            {"routes": {"news": 2}, "event": "_serve.ready", "log_level": "info"},
             {
                 "chat_id": -1002,
                 "message_ids": [7],
                 "route": "news",
                 "target": -1003,
                 "mode": Mode.FORWARD,
-                "event": "_repost.send",
+                "event": "Sender._attempt.send",
                 "log_level": "info",
             },
         ]
     )
 
-    client.forward_messages.assert_awaited_once_with(
-        chat_id=-1003,
-        from_chat_id=-1002,
-        message_ids=[7],
-        hide_sender_name=False,
+    [sent_call] = client.invoke.await_args_list
+    forward = sent_call.args[0]
+    assert isinstance(forward, pyrogram.raw.functions.messages.ForwardMessages)
+    assert (forward.to_peer, forward.from_peer, forward.id) == (
+        raw.types.InputPeerChannel(
+            channel_id=-1003,
+            access_hash=0,
+        ),
+        raw.types.InputPeerChannel(
+            channel_id=-1002,
+            access_hash=0,
+        ),
+        [7],
     )
 
     assert (tmp_path / "account.deliveries.sqlite").is_file()
@@ -266,11 +308,11 @@ def test_main_reads_the_arguments_and_the_environment(
 def test_a_failed_start_prints_one_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    client: MagicMock,
     *,
     error: Exception,
     message: str,
 ) -> None:
-    client = _client()
     client.__aenter__.side_effect = error
     _use_client(
         monkeypatch,
@@ -286,13 +328,42 @@ def test_a_failed_start_prints_one_message(
     assert raised.value.code == message.replace("{tmp_path}", str(tmp_path))
 
 
-def test_ctrl_c_before_the_run_is_ready_exits_as_interrupted(
+def test_a_chat_the_account_has_none_with_stops_the_start_with_one_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    client: MagicMock,
 ) -> None:
     _use_client(
         monkeypatch,
-        client=_client(),
+        client=client,
+    )
+
+    config: Path = tmp_path / "config.yaml"
+    config.write_text(
+        "session: account\nroutes:\n  - {name: news, sources: {chats: [-1009]}, targets: [-1003]}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(config)],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        "telegram-reposter: the account has no chat with these ids: -1009; join each group and channel,"
+        " and open a chat with each person or bot, first"
+    )
+
+
+def test_ctrl_c_before_the_run_is_ready_exits_as_interrupted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    _use_client(
+        monkeypatch,
+        client=client,
     )
 
     monkeypatch.setattr(sources, "read_folder_chats", AsyncMock(side_effect=KeyboardInterrupt))

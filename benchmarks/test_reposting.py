@@ -1,18 +1,20 @@
-"""How long the handler takes over one new post, without the network or the disk."""
+"""How long one new post takes from the handler through its send, with no network or disk."""
 
 import asyncio
+from contextlib import AsyncExitStack
 from itertools import count
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 from unittest.mock import MagicMock
 
 import pyrogram
-from pyrogram import enums, types
+from pyrogram import enums, raw, types
 from pyrogram.handlers import MessageHandler
 
 from telegram_reposter.config import Route, Sources
 from telegram_reposter.deliveries import Deliveries
 from telegram_reposter.reposting import add_reposting
+from telegram_reposter.sending import Sender
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
 
@@ -25,8 +27,8 @@ _ROUTE_COUNT: Final[int] = 100
 _IN_MEMORY: Final[Path] = Path(":memory:")
 
 
-async def _forward_messages(**_request: ChatIdType | list[int]) -> None:
-    return None
+async def _same_peer(peer_id: ChatIdType) -> ChatIdType:
+    return peer_id
 
 
 def _route(chat_id: ChatIdType) -> ResolvedRoute:
@@ -46,8 +48,18 @@ def _measure_new_posts(
     routes: list[ResolvedRoute],
     chat_id: ChatIdType,
 ) -> None:
+    sent = asyncio.Event()
+
+    async def invoke(
+        _query: raw.functions.messages.ForwardMessages,
+        **_options: int,
+    ) -> None:
+        sent.set()
+
     client = MagicMock(spec=pyrogram.Client)
-    client.forward_messages = _forward_messages
+    client.invoke = invoke
+    client.resolve_peer = _same_peer
+    client.rnd_id = count().__next__
 
     chat = types.Chat(
         id=chat_id,
@@ -59,14 +71,27 @@ def _measure_new_posts(
 
     # The store's statements run in memory, since a file would add the disk's own time to the handler's.
     with Deliveries.open(_IN_MEMORY) as deliveries, asyncio.Runner() as runner:
-        add_reposting(
-            client,
-            routes=routes,
-            deliveries=deliveries,
-        )
+        running = AsyncExitStack()
 
-        handler = client.add_handler.call_args.args[0]
-        assert isinstance(handler, MessageHandler)
+        async def start() -> MessageHandler:
+            sender = await running.enter_async_context(Sender.open(client, deliveries=deliveries))
+            add_reposting(
+                client,
+                routes=routes,
+                sender=sender,
+            )
+
+            handler = client.add_handler.call_args.args[0]
+            assert isinstance(handler, MessageHandler)
+            return handler
+
+        handler = runner.run(start())
+
+        # The sender settles the post before this round resumes, since it does not wait between the two.
+        async def handle_and_send(post: types.Message) -> None:
+            sent.clear()
+            await handler.callback(client, post)
+            await sent.wait()
 
         def handle_a_new_post() -> None:
             post = types.Message(
@@ -74,9 +99,10 @@ def _measure_new_posts(
                 chat=chat,
             )
 
-            runner.run(handler.callback(client, post))
+            runner.run(handle_and_send(post))
 
         benchmark(handle_a_new_post)
+        runner.run(running.aclose())
 
 
 def test_a_post_of_a_chat_one_route_reads(benchmark: BenchmarkFixture) -> None:

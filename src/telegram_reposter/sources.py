@@ -28,21 +28,31 @@ class ResolvedRoute:
     chats: frozenset[ChatIdType]
 
 
+@dataclass(frozen=True, slots=True)
+class _Membership:
+    """The chats the account is a member of, and those of them that restrict forwarding."""
+
+    member: frozenset[ChatIdType]
+    protected: frozenset[ChatIdType]
+
+
 async def resolve_routes(
     client: pyrogram.Client,
     *,
     routes: Sequence[Route],
 ) -> tuple[ResolvedRoute, ...]:
     """Resolve every route's chats, reading the account's folders once for all of them."""
-    member, protected = await _member_chats(client)
-    if missing := sorted({chat for route in routes for chat in (*route.sources.chats, *route.targets)} - member):
+    membership = await _member_chats(client)
+    if missing := sorted(
+        {chat for route in routes for chat in (*route.sources.chats, *route.targets)} - membership.member,
+    ):
         msg = (
             f"the account has no chat with these ids: {', '.join(map(str, missing))}; join each group and channel,"
             " and open a chat with each person or bot, first"
         )
         raise ConfigError(msg)
 
-    if restricted := sorted({chat for route in routes for chat in route.sources.chats} & protected):
+    if restricted := sorted({chat for route in routes for chat in route.sources.chats} & membership.protected):
         msg = f"these chats restrict forwarding, so their posts cannot be sent: {', '.join(map(str, restricted))}"
         raise ConfigError(msg)
 
@@ -53,7 +63,7 @@ async def resolve_routes(
     targets = {target for route in routes for target in route.targets}
 
     # A folder may still list a chat the account has left, or one that restricts forwarding.
-    readable: set[ChatIdType] = member - protected
+    readable: frozenset[ChatIdType] = membership.member - membership.protected
     resolved = tuple(
         ResolvedRoute(
             route=route,
@@ -74,8 +84,7 @@ async def resolve_routes(
     return resolved
 
 
-async def _member_chats(client: pyrogram.Client) -> tuple[set[ChatIdType], set[ChatIdType]]:
-    """The chats the account is a member of, and those of them that restrict forwarding."""
+async def _member_chats(client: pyrogram.Client) -> _Membership:
     # The session file keeps a chat the account has left, so only the account's dialogs say where it
     #  is a member; reading them also stores the access hash every request to a chat needs. A dialog
     #  stays for a basic group the account left (`left`) and a chat it was removed or banned from.
@@ -93,4 +102,7 @@ async def _member_chats(client: pyrogram.Client) -> tuple[set[ChatIdType], set[C
             if chat.has_protected_content:
                 protected.add(chat.id)
 
-    return member, protected
+    return _Membership(
+        member=frozenset(member),
+        protected=frozenset(protected),
+    )

@@ -83,3 +83,16 @@ class Deliveries:
             " ON CONFLICT (chat_id, message_id, target_id) DO UPDATE SET status = excluded.status",
             [(chat_id, message_id, target, status) for message_id in message_ids],
         )
+
+    def forget(
+        self,
+        *,
+        chat_id: ChatIdType,
+        message_ids: Sequence[int],
+        target: ChatIdType,
+    ) -> None:
+        """Drop the rows, so the messages count as never handled for `target`."""
+        self._connection.executemany(
+            "DELETE FROM deliveries WHERE chat_id = ? AND message_id = ? AND target_id = ?",
+            [(chat_id, message_id, target) for message_id in message_ids],
+        )
