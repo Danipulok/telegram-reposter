@@ -1,6 +1,7 @@
 """How long one new post takes from the handler through its send, once the catch-up is over, with no network or disk."""
 
 import asyncio
+import random
 from contextlib import AsyncExitStack
 from itertools import count
 from pathlib import Path
@@ -92,6 +93,7 @@ def _measure_new_posts(
                 routes=routes,
                 sender=sender,
                 deliveries=deliveries,
+                chance=random.Random(0),
             )
 
             await reposting.catch_up()

@@ -1,11 +1,14 @@
+import dataclasses
+import json
 import re
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
 import pytest
 from inline_snapshot import snapshot
 
 from telegram_reposter.config import ConfigError, load_config
+from telegram_reposter.formatted import parsed_html
 
 _EXAMPLE: Final[Path] = Path(__file__).resolve().parents[1] / "config.example.yaml"
 
@@ -18,6 +21,11 @@ def _write(
     path: Path = tmp_path / "config.yaml"
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _html(html: str) -> dict[str, Any]:
+    """`html` parsed, as a config's dump holds it; `dataclasses.asdict` types its values as `Any`."""
+    return dataclasses.asdict(parsed_html(html))
 
 
 def test_a_config_loads_with_its_defaults(tmp_path: Path) -> None:
@@ -56,6 +64,7 @@ routes:
                     "only_patterns": [],
                     "replace_words": {},
                     "replace_patterns": {},
+                    "template": None,
                 },
                 {
                     "name": "art",
@@ -69,6 +78,7 @@ routes:
                     "only_patterns": [],
                     "replace_words": {},
                     "replace_patterns": {},
+                    "template": None,
                 },
             ],
         }
@@ -98,16 +108,23 @@ routes:
         pytest.param(
             "session: main\nroutes:\n"
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], replace_words: {'@src': '@mine'}}\n",
-            "routes.1: Value error, replace_words and replace_patterns need `mode: copy`,"
+            "routes.1: Value error, replace_words, replace_patterns and template need `mode: copy`,"
             " since a forward keeps the text as it is",
             id="replacing-on-a-forwarding-route",
         ),
         pytest.param(
             "session: main\nroutes:\n"
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], replace_patterns: {'a': 'b'}}\n",
-            "routes.1: Value error, replace_words and replace_patterns need `mode: copy`,"
+            "routes.1: Value error, replace_words, replace_patterns and template need `mode: copy`,"
             " since a forward keeps the text as it is",
             id="replacing-patterns-on-a-forwarding-route",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], template: {text: '{text}'}}\n",
+            "routes.1: Value error, replace_words, replace_patterns and template need `mode: copy`,"
+            " since a forward keeps the text as it is",
+            id="template-on-a-forwarding-route",
         ),
         pytest.param(
             "session: main\nroutes:\n"
@@ -214,6 +231,7 @@ def test_the_example_config_loads() -> None:
                 "only_patterns": (),
                 "replace_words": {},
                 "replace_patterns": {},
+                "template": None,
             },
             {
                 "name": "art",
@@ -227,6 +245,94 @@ def test_the_example_config_loads() -> None:
                 "only_patterns": (),
                 "replace_words": {"@art_source": "@my_art"},
                 "replace_patterns": {re.compile(r"(?m)^Source: .*\n?"): ""},
+                "template": {
+                    "text": _html("{text}\n\n{signature}{origin}"),
+                    "signatures": (_html("<b>My Art</b>"), _html("<b>My Art</b>, <i>every day</i>")),
+                    "origin": _html("\n\n↓ from {chat}"),
+                    "author": _html("<b>{name}</b>\n"),
+                },
             },
         ),
     }
+
+
+@pytest.mark.parametrize(
+    ("template", "error"),
+    [
+        pytest.param(
+            {"text": "Hello"},
+            "routes.1.template: Value error, text needs {text}, or every post would lose its own text",
+            id="no-text",
+        ),
+        pytest.param(
+            {"text": "{text} {when}"},
+            "routes.1.template: Value error, text has {when}, which names nothing",
+            id="unknown-placeholder",
+        ),
+        pytest.param(
+            {"text": "{text}", "origin": "from {name}"},
+            "routes.1.template: Value error, origin has {name}, which names nothing",
+            id="origin-naming-the-author",
+        ),
+        pytest.param(
+            {"text": "{text}", "author": "{chat}"},
+            "routes.1.template: Value error, author has {chat}, which names nothing",
+            id="author-naming-the-origin",
+        ),
+        pytest.param(
+            {"text": "{text}{signature}", "signatures": ["Bye", "{text}"]},
+            "routes.1.template: Value error, signatures has {text}, which names nothing",
+            id="placeholder-in-a-signature",
+        ),
+        pytest.param(
+            {"text": "{text}{signature}"},
+            "routes.1.template: Value error, {signature} in text and a non-empty signatures go together",
+            id="signature-without-signatures",
+        ),
+        pytest.param(
+            {"text": "{text}", "signatures": ["Bye"]},
+            "routes.1.template: Value error, {signature} in text and a non-empty signatures go together",
+            id="signatures-without-their-place",
+        ),
+        pytest.param(
+            {"text": "<b>{text}"},
+            "routes.1.template.text: Value error, '<b>{text}': <b> is not closed",
+            id="unclosed-tag",
+        ),
+        pytest.param(
+            {"text": '<a href="tg://user?id=1">you</a> {text}'},
+            "routes.1.template.text: Value error, '<a href=\"tg://user?id=1\">you</a> {text}':"
+            " a tg://user link names a user this account may never have met",
+            id="link-to-a-user",
+        ),
+        pytest.param(
+            {"text": "{text}", "origin": '<a href="{chat}">source</a>'},
+            "routes.1.template: Value error, origin has a placeholder in a link's address, where nothing fills it",
+            id="placeholder-in-a-link-address",
+        ),
+    ],
+)
+def test_a_wrong_template_is_refused(
+    tmp_path: Path,
+    *,
+    template: dict[str, str | list[str]],
+    error: str,
+) -> None:
+    route = {
+        "name": "news",
+        "sources": {"chats": [-1001]},
+        "targets": [-1002],
+        "mode": "copy",
+        "template": template,
+    }
+
+    # YAML reads JSON, which spells the template out without YAML's quoting.
+    path = _write(
+        tmp_path,
+        text=json.dumps({"session": "main", "routes": [route]}),
+    )
+
+    with pytest.raises(ConfigError) as raised:
+        load_config(path)
+
+    assert str(raised.value) == f"{path}: {error}"

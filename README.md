@@ -2,7 +2,7 @@
 
 Forward new Telegram posts into other chats from your own account.
 
-You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself. Each start first sends what those chats posted while it was stopped. A route can send copies instead, with no "Forwarded from" header, and change words in them.
+You list the chats to read and the chats to send to. While `telegram-reposter run` is running, every new post in the chats it reads is forwarded to those chats, from your account, as if you pressed "Forward" yourself. Each start first sends what those chats posted while it was stopped. A route can send copies instead, with no "Forwarded from" header, change words in them and add your own signature.
 
 ## What it does not do yet
 
@@ -38,7 +38,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    ```
 
    - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
-   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`, `initial_posts`, the filters and the replacements below. The `name` is your label for the route, shown in the logs.
+   - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`, `initial_posts`, the filters, the replacements and the template below. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders, written exactly as Telegram shows them, capital letters included; every chat added to them one by one is read, except one you have left and one that restricts forwarding ("Restrict saving content"). A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to, unless a filter below leaves it out.
    - `mode`: `forward` (the default) keeps the "Forwarded from" header; `copy` sends the post as your own message, with the same text, formatting, media and album.
@@ -49,10 +49,16 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    - `only_patterns`: the same, but the route sends only a post whose text or caption one of them finds.
    - `replace_words`: words to change in each copy, written as `old: new`, such as `replace_words: {'@their_channel': '@my_channel'}`. Each word is found as written, capital letters included.
    - `replace_patterns`: the same with regular expressions, `pattern: replacement`; the replacement may name a group of the pattern, as `\1` or `\g<name>`, and an empty one removes what the pattern finds: `replace_patterns: {'(?m)^Source: .*\n?': ''}` removes each line starting with `Source: `.
+   - `template`: what each copy looks like around its own text, in [Telegram's HTML](https://core.telegram.org/bots/api#html-style) (`<b>`, `<i>`, `<a href="...">` and the rest); a spoiler is written `<tg-spoiler>`, since `<span class="tg-spoiler">` is not supported, and it or a mistyped tag is dropped with its formatting. Write a template holding `\n` in double quotes, since YAML keeps `\n` as two characters in single ones. `template.text` must hold `{text}`, the post's own text with its formatting, and may hold `{signature}`, `{origin}` and `{author}`:
+     - `{signature}`: one of `template.signatures`, picked at random for each copy, so two targets may get different ones, such as `signatures: ['<b>My channel</b>', '<i>My channel</i>, every day']`.
+     - `{origin}`: for a post forwarded into the chat, where it came from, written as `template.origin`, `"\n\n↓ from {chat}"` by default; `{chat}` is the channel, linked to its post, or the user, mentioned, or the name of a group or a hidden user. A post that was not forwarded gets nothing.
+     - `{author}`: in a group, who wrote the post, written as `template.author`, `"<b>{name}</b>\n"` by default; a channel post gets nothing.
 
    A filter reads the whole post: the captions of every item of an album. It does not read a rich message (a post built of blocks, such as headings and lists), so `skip_*` sends one and `only_patterns` leaves it out. A post left out stays left out: loosening a filter later does not send it. Put a pattern in single quotes, so YAML keeps its `\` as it is: `skip_patterns: ['\bsale\b']`.
 
-   The two `replace_*` keys need `mode: copy`. The words go first, then the patterns, each in the order of the config, and each is found in the whole text or caption, across bold and links. What you replace keeps the formatting around it: a replaced word in bold stays bold, and formatting that covered only a removed part goes with it. A post they change is sent as a new message, an album as a new album, so it loses the buttons under it and, on an account without Telegram Premium, its custom emoji. A post whose media cannot be sent that way, such as paid media, is not sent and logs `Sender._attempt.error`. A post they do not change is copied as it is. The filters read the text before the replacements.
+   The two `replace_*` keys and `template` need `mode: copy`. The words go first, then the patterns, each in the order of the config, and each is found in the whole text or caption, across bold and links. What you replace keeps the formatting around it: a replaced word in bold stays bold, and formatting that covered only a removed part goes with it. A post they change is sent as a new message, an album as a new album, so it loses the buttons under it and, on an account without Telegram Premium, its custom emoji. A post whose media cannot be sent that way, such as paid media, is not sent and logs `Sender._attempt.error`. A post they do not change is copied as it is. The filters read the text before the replacements.
+
+   The template goes on after the replacements, on the first item of an album that has a caption, or the first item when none has. Spaces and line breaks at the start and the end of what it makes are dropped, as Telegram drops them. A link the template puts before `{text}` comes first in the text, so Telegram builds the link preview from it rather than from the post's own link. A post the template adds nothing to is copied as it is. A post the template cannot be sent with is copied without it: a poll, a location, a contact, a rich message, any media but a photo, a video, a file (voice messages, music and GIFs included) or a link preview. A template `{name}` it does not know, a `{name}` inside a link's address, where nothing fills it, an unclosed tag, or `{signature}` without `signatures` makes it refuse to start. A `tg://user` link is refused too, since it names a user your account may never have met; `{origin}` mentions a user through the post itself.
 
    Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 

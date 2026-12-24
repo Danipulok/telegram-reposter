@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import logging
 import os
+import random
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -176,6 +177,7 @@ async def _serve(
             routes=routes,
             sender=sender,
             deliveries=deliveries,
+            chance=random.Random(),
         )
 
         _logger.info(

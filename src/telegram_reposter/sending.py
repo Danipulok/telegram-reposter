@@ -27,6 +27,7 @@ __all__ = [
     "REQUEST_ERRORS",
     "Post",
     "Sender",
+    "is_sendable_anew",
 ]
 
 _logger = structlog.stdlib.get_logger(__name__)
@@ -50,7 +51,8 @@ class Post:
 
     Once settled it moves the target's cursor in its chat, unless `moves_cursor` is off because older posts of the chat
     were not read. A `skipped` post, which a filter of `route` left out, is settled without a request. A post
-    with `anew` items, whose text the replacements of `route` changed, is sent as new messages instead of a forward.
+    with `anew` items, whose text or formatting the replacements or the template of `route` changed, is sent as new
+    messages instead of a forward.
     """
 
     chat_id: ChatIdType
@@ -356,6 +358,17 @@ class Sender:
                 target=post.target,
                 message_id=max(post.message_ids),
             )
+
+
+def is_sendable_anew(message: raw.types.Message) -> bool:
+    """Whether a `Sender` can send `message` anew: no rich message, no media but a photo, a document or a preview."""
+    media = message.media
+    return message.rich_message is None and (
+        media is None
+        or isinstance(media, raw.types.MessageMediaWebPage)
+        or (isinstance(media, raw.types.MessageMediaPhoto) and isinstance(media.photo, raw.types.Photo))
+        or (isinstance(media, raw.types.MessageMediaDocument) and isinstance(media.document, raw.types.Document))
+    )
 
 
 def _input_media(media: raw.base.MessageMedia | None) -> raw.types.InputMediaPhoto | raw.types.InputMediaDocument:

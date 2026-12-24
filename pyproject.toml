@@ -102,6 +102,7 @@ extend-select = ["ALL"]
 ignore = [
     "CPY001",   # Missing copyright notice at top of file
     "D",        # Docstring rules: docstrings are written on public API only
+    "S311",     # `random` only picks a template's signature, which nothing needs to keep secret
 
     # Ignored in `ruff-base.toml` too, but `ALL` selected here turns them back on.
     "TRY003",

@@ -15,6 +15,7 @@ from telegram_reposter.rewriting import rewritten
 from telegram_reposter.sending import REQUEST_ERRORS, Post
 
 if TYPE_CHECKING:
+    import random
     from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Sequence
 
     import pyrogram
@@ -63,11 +64,13 @@ class Reposting:
         routes: Sequence[ResolvedRoute],
         sender: Sender,
         deliveries: Deliveries,
+        chance: random.Random,
     ) -> None:
         self._client = client
         self._routes = routes
         self._sender = sender
         self._deliveries = deliveries
+        self._chance = chance
         self._read: frozenset[ChatIdType] = frozenset().union(*(resolved.chats for resolved in routes))
         # One list for every chat: a chat caught up early would otherwise send a live post before another
         #  chat's older posts to a target both feed.
@@ -266,7 +269,11 @@ class Reposting:
                 route=chosen.resolved.route,
                 moves_cursor=chat_id not in self._behind,
                 skipped=chosen.rule is not None,
-                anew=rewritten(chosen.resolved.route, messages=messages),
+                anew=rewritten(
+                    chosen.resolved.route,
+                    messages=messages,
+                    chance=self._chance,
+                ),
             )
 
             self._sender.put(post)
@@ -278,6 +285,7 @@ def add_reposting(
     routes: Sequence[ResolvedRoute],
     sender: Sender,
     deliveries: Deliveries,
+    chance: random.Random,
 ) -> Reposting:
     """Hold each new post of the chats `routes` read from the next update on, until `Reposting.catch_up` ends."""
     reposting = Reposting(
@@ -285,6 +293,7 @@ def add_reposting(
         routes=routes,
         sender=sender,
         deliveries=deliveries,
+        chance=chance,
     )
 
     client.add_handler(MessageHandler(reposting.on_message))
