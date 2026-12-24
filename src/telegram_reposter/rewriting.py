@@ -39,11 +39,10 @@ _NOTHING: Final[FormattedText] = FormattedText(text="")
 
 @dataclass(frozen=True, slots=True)
 class Item:
-    """One message of a post to send anew: the source's media, and its text and entities as the route makes them."""
+    """One message of a post to send anew: the source's media, and its text as the route makes it."""
 
     media: raw.base.MessageMedia | None
-    text: str
-    entities: tuple[raw.base.MessageEntity, ...]
+    text: FormattedText
     invert_media: bool
 
 
@@ -88,8 +87,7 @@ def rewritten(
     return tuple(
         Item(
             media=source.media,
-            text=text.text,
-            entities=text.entities,
+            text=text,
             invert_media=bool(source.invert_media),
         )
         for text, source in zip(texts, sources, strict=True)

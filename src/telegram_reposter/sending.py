@@ -12,6 +12,7 @@ from pyrogram.errors.rpc_error import RPCError
 
 from telegram_reposter.config import Mode
 from telegram_reposter.deliveries import Status
+from telegram_reposter.formatted import FormattedText
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -25,12 +26,21 @@ if TYPE_CHECKING:
 
 __all__ = [
     "REQUEST_ERRORS",
+    "Limits",
     "Post",
     "Sender",
     "is_sendable_anew",
+    "read_limits",
 ]
 
 _logger = structlog.stdlib.get_logger(__name__)
+
+type _RequestType = (
+    raw.functions.messages.ForwardMessages
+    | raw.functions.messages.SendMessage
+    | raw.functions.messages.SendMedia
+    | raw.functions.messages.SendMultiMedia
+)
 
 # `kurigram` raises `OSError` on a lost connection, `TimeoutError` once its retries run out, and
 #  `BadMsgNotification` for a request the server could not take.
@@ -43,6 +53,73 @@ REQUEST_ERRORS: Final[tuple[type[Exception], ...]] = (
 
 # `ValueError` is a post with media that cannot be sent anew, such as paid media.
 _SEND_ERRORS: Final[tuple[type[Exception], ...]] = (*REQUEST_ERRORS, ValueError)
+
+_NOTHING: Final[FormattedText] = FormattedText(text="")
+
+# Taken where the app config lacks a key or cannot be read, as Telegram's spec says to; its example gives the caption
+#  ones: https://core.telegram.org/api/config#client-configuration
+#  It lists no message ones, so both tiers get the smaller one seen live, which only cuts a Premium text sooner.
+_DEFAULT_LIMITS: Final[dict[str, int]] = {
+    "caption_length_limit_default": 1024,
+    "caption_length_limit_premium": 4096,
+    "message_length_limit_default": 4096,
+    "message_length_limit_premium": 4096,
+}
+
+# Telegram answers a request sent again with the same `random_id` with the message it already made, so after a lost
+#  connection a post is sent again as it was: seen live for a text, a forward, a photo and an album 18 minutes later,
+#  past the about 17 minutes six tries take when `kurigram` retries each one 10 times inside `invoke`.
+_RECONNECT_SECONDS: Final[int] = 10
+_RECONNECT_TRIES: Final[int] = 6
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    """The longest caption and text message the account may send, in characters."""
+
+    caption: int
+    message: int
+
+
+async def read_limits(client: pyrogram.Client) -> Limits:
+    """The limits of the account `client` is logged in as, larger with Telegram Premium.
+
+    `help.getConfig` gives the limit of a message without Premium even to a Premium account, so they are read from the
+    app config: https://core.telegram.org/api/config#client-configuration
+    """
+    tier = "premium" if client.me is not None and client.me.is_premium else "default"
+    numbers: dict[str, int] = {}
+
+    try:
+        app = await client.invoke(raw.functions.help.GetAppConfig(hash=0))
+
+    except REQUEST_ERRORS:
+        _logger.exception("read_limits.error")
+
+    else:
+        if isinstance(app, raw.types.help.AppConfig) and isinstance(app.config, raw.types.JsonObject):
+            numbers = {
+                entry.key: int(entry.value.value)
+                for entry in app.config.value
+                if isinstance(entry.value, raw.types.JsonNumber)
+            }
+
+    caption_key = f"caption_length_limit_{tier}"
+    message_key = f"message_length_limit_{tier}"
+    for key in (caption_key, message_key):
+        if key not in numbers:
+            numbers[key] = _DEFAULT_LIMITS[key]
+
+            _logger.warning(
+                "read_limits.fall_back",
+                key=key,
+                value=numbers[key],
+            )
+
+    return Limits(
+        caption=numbers[caption_key],
+        message=numbers[message_key],
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +150,17 @@ class _Key:
     target: ChatIdType
 
 
+@dataclass(slots=True)
+class _Progress:
+    """How far a post got: its requests, built on the first attempt, how many of them went out, how many times the
+    connection was lost, and whether it was lost while a request was out, so that request may have arrived."""
+
+    requests: list[_RequestType] | None = None
+    sent: int = 0
+    lost: int = 0
+    unconfirmed: bool = False
+
+
 def _keys(post: Post) -> list[_Key]:
     return [
         _Key(
@@ -92,10 +180,12 @@ class Sender:
         client: pyrogram.Client,
         *,
         deliveries: Deliveries,
+        limits: Limits,
         workers: asyncio.TaskGroup,
     ) -> None:
         self._client = client
         self._deliveries = deliveries
+        self._limits = limits
         self._workers = workers
         self._queues: dict[ChatIdType, asyncio.Queue[Post]] = {}
         self._queued: set[_Key] = set()
@@ -110,12 +200,14 @@ class Sender:
         client: pyrogram.Client,
         *,
         deliveries: Deliveries,
+        limits: Limits,
     ) -> AsyncGenerator[Self]:
         """A sender whose exit sends what is queued, and drops only the posts a target makes wait."""
         async with asyncio.TaskGroup() as workers:
             sender = cls(
                 client,
                 deliveries=deliveries,
+                limits=limits,
                 workers=workers,
             )
 
@@ -189,42 +281,73 @@ class Sender:
             self._settle(post, status=Status.SKIPPED)
             return
 
-        while (seconds := await self._attempt(post, log=log)) is not None:
-            # Nothing was sent, so the row goes: a crash while parked leaves the post free to be sent later.
-            self._deliveries.forget(
-                chat_id=post.chat_id,
-                message_ids=post.message_ids,
-                target=post.target,
+        progress = _Progress()
+        while (
+            seconds := await self._attempt(
+                post,
+                progress=progress,
+                log=log,
+            )
+        ) is not None:
+            # While nothing was sent the row goes, so a crash while parked leaves the post free to be sent later;
+            #  once a part went out, or may have, it stays, so the rest is never sent apart from it.
+            if not progress.sent and not progress.unconfirmed:
+                self._deliveries.forget(
+                    chat_id=post.chat_id,
+                    message_ids=post.message_ids,
+                    target=post.target,
+                )
+
+            log.warning(
+                "Sender._deliver.retry",
+                seconds=seconds,
+                sent=progress.sent,
             )
 
-            log.warning("Sender._deliver.retry", seconds=seconds)
-            if await self._parked_until_stop(seconds=seconds):
-                self._waiting_at_stop.add(post.target)
+            if not await self._parked_until_stop(seconds=seconds):
+                continue
 
-                log.warning("Sender._deliver.drop", seconds=seconds)
+            self._waiting_at_stop.add(post.target)
+            if progress.sent:
+                log.warning(
+                    "Sender._deliver.drop_partial",
+                    seconds=seconds,
+                    sent=progress.sent,
+                )
+
                 return
+
+            log.warning("Sender._deliver.drop", seconds=seconds)
+            return
 
     async def _attempt(
         self,
         post: Post,
         *,
+        progress: _Progress,
         log: structlog.stdlib.BoundLogger,
     ) -> int | None:
-        """Send `post` once; the seconds its target asks to wait, or `None` once the post is settled."""
+        """Send what is left of `post`; the seconds its target asks to wait, or `None` once the post is settled."""
         try:
             async with self._turn:
                 self._record(post, status=Status.SENDING)
-                await self._send(post)
+                await self._send(post, progress=progress)
 
         # Telegram names the seconds in every such error: https://core.telegram.org/api/errors#420-flood
         except (FloodWait, FloodPremiumWait, SlowmodeWait) as er:
             return er.seconds or 0
 
-        # A timeout comes after the request went out, so the post may be there: it stays `sending`,
-        #  never sent twice.
+        # Once the requests are built, a timeout comes after one went out, so the post may be there: it is sent again
+        #  with the same `random_id`s, and once the tries run out it stays `sending`, never sent twice.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L679-L696
         except OSError:
-            self._settle(post, status=Status.SENDING)
+            progress.lost += 1
+            progress.unconfirmed = progress.requests is not None
+            if progress.lost < _RECONNECT_TRIES:
+                log.warning("Sender._attempt.lost", exc_info=True)
+                return _RECONNECT_SECONDS
+
+            self._settle(post, status=Status.SENDING if progress.unconfirmed else Status.FAILED)
 
             log.exception("Sender._attempt.error")
             return None
@@ -251,14 +374,26 @@ class Sender:
 
         return True
 
-    async def _send(self, post: Post) -> None:
-        # `invoke` sleeps a flood wait of up to `sleep_threshold` while holding the turn of every target;
-        #  `sleep_threshold=0` raises every wait instead, so only its target parks.
-        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L741-L753
-        await self._client.invoke(
-            await self._anew(post) if post.anew else await self._forward(post),
-            sleep_threshold=0,
-        )
+    async def _send(
+        self,
+        post: Post,
+        *,
+        progress: _Progress,
+    ) -> None:
+        """Send the requests of `post` in order, from the first one not sent yet."""
+        if progress.requests is None:
+            progress.requests = await self._anew(post) if post.anew else [await self._forward(post)]
+
+        for request in progress.requests[progress.sent :]:
+            # `invoke` sleeps a flood wait of up to `sleep_threshold` while holding the turn of every target;
+            #  `sleep_threshold=0` raises every wait instead, so only its target parks.
+            #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/session/session.py#L741-L753
+            await self._client.invoke(
+                request,
+                sleep_threshold=0,
+            )
+
+            progress.sent += 1
 
     async def _forward(self, post: Post) -> raw.functions.messages.ForwardMessages:
         return raw.functions.messages.ForwardMessages(
@@ -273,22 +408,78 @@ class Sender:
             drop_author=post.route.mode is Mode.COPY,
         )
 
-    async def _anew(
-        self,
-        post: Post,
-    ) -> raw.functions.messages.SendMessage | raw.functions.messages.SendMedia | raw.functions.messages.SendMultiMedia:
+    async def _anew(self, post: Post) -> list[_RequestType]:
+        """The new messages of `post`: its media with their captions, then each caption too long for its media, then
+        a text too long for one message, cut into pieces."""
         # `resolve_peer` returns `None` only for a `None` id, as in `_forward`.
         peer: raw.base.InputPeer = await self._client.resolve_peer(post.target)  # type: ignore[assignment]
         source: raw.base.InputPeer = await self._client.resolve_peer(post.chat_id)  # type: ignore[assignment]
+
+        first = post.anew[0]
+        if len(post.anew) == 1 and (first.media is None or isinstance(first.media, raw.types.MessageMediaWebPage)):
+            return [
+                raw.functions.messages.SendMessage(
+                    peer=peer,
+                    message=piece.text,
+                    random_id=self._client.rnd_id(),
+                    # Telegram builds the preview again from the first link of the text, shown once.
+                    no_webpage=first.media is None or index > 0,
+                    invert_media=first.invert_media,
+                    entities=_entities(
+                        piece,
+                        source=source,
+                        message_id=post.message_ids[0],
+                    ),
+                )
+                for index, piece in enumerate(first.text.split(self._limits.message))
+            ]
+
+        captions = [item.text if len(item.text.text) <= self._limits.caption else _NOTHING for item in post.anew]
+        requests: list[_RequestType] = [
+            self._media(
+                post,
+                peer=peer,
+                source=source,
+                captions=captions,
+            ),
+        ]
+
+        for message_id, item, caption in zip(post.message_ids, post.anew, captions, strict=True):
+            if caption is not item.text:
+                requests.extend(
+                    raw.functions.messages.SendMessage(
+                        peer=peer,
+                        message=piece.text,
+                        random_id=self._client.rnd_id(),
+                        no_webpage=True,
+                        entities=_entities(
+                            piece,
+                            source=source,
+                            message_id=message_id,
+                        ),
+                    )
+                    for piece in item.text.split(self._limits.message)
+                )
+
+        return requests
+
+    def _media(
+        self,
+        post: Post,
+        *,
+        peer: raw.base.InputPeer,
+        source: raw.base.InputPeer,
+        captions: list[FormattedText],
+    ) -> raw.functions.messages.SendMedia | raw.functions.messages.SendMultiMedia:
         if len(post.anew) > 1:
             album: list[raw.types.InputSingleMedia] = []
-            for message_id, item in zip(post.message_ids, post.anew, strict=True):
+            for message_id, item, caption in zip(post.message_ids, post.anew, captions, strict=True):
                 single = raw.types.InputSingleMedia(
                     media=_input_media(item.media),
                     random_id=self._client.rnd_id(),
-                    message=item.text,
+                    message=caption.text,
                     entities=_entities(
-                        item,
+                        caption,
                         source=source,
                         message_id=message_id,
                     ),
@@ -303,29 +494,14 @@ class Sender:
             )
 
         item = post.anew[0]
-        if item.media is None or isinstance(item.media, raw.types.MessageMediaWebPage):
-            return raw.functions.messages.SendMessage(
-                peer=peer,
-                message=item.text,
-                random_id=self._client.rnd_id(),
-                # Telegram builds the preview again from the first link of the text.
-                no_webpage=item.media is None,
-                invert_media=item.invert_media,
-                entities=_entities(
-                    item,
-                    source=source,
-                    message_id=post.message_ids[0],
-                ),
-            )
-
         return raw.functions.messages.SendMedia(
             peer=peer,
             media=_input_media(item.media),
-            message=item.text,
+            message=captions[0].text,
             random_id=self._client.rnd_id(),
             invert_media=item.invert_media,
             entities=_entities(
-                item,
+                captions[0],
                 source=source,
                 message_id=post.message_ids[0],
             ),
@@ -412,12 +588,12 @@ def _input_document(document: raw.types.Document) -> raw.types.InputDocument:
 
 
 def _entities(
-    item: Item,
+    text: FormattedText,
     *,
     source: raw.base.InputPeer,
     message_id: int,
 ) -> list[raw.base.MessageEntity]:
-    """The item's entities as a new message takes them: a mention of a user with no username names the user anew.
+    """The entities of `text` as a new message takes them: a mention of a user with no username names the user anew.
 
     Sent as received, Telegram drops such a mention without an error. The user is named through the source message,
     which works for a user the account has never met.
@@ -425,7 +601,7 @@ def _entities(
     https://core.telegram.org/api/min
     """
     entities: list[raw.base.MessageEntity] = []
-    for entity in item.entities:
+    for entity in text.entities:
         if not isinstance(entity, raw.types.MessageEntityMentionName):
             entities.append(entity)
             continue

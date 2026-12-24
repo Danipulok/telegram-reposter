@@ -15,7 +15,7 @@ from pyrogram.handlers import MessageHandler
 from telegram_reposter.config import Route, Sources
 from telegram_reposter.deliveries import Deliveries
 from telegram_reposter.reposting import add_reposting
-from telegram_reposter.sending import Sender
+from telegram_reposter.sending import Limits, Sender
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
 
@@ -28,6 +28,11 @@ _ROUTE_COUNT: Final[int] = 100
 
 # SQLite's name for a database that lives in memory only: https://www.sqlite.org/inmemorydb.html
 _IN_MEMORY: Final[Path] = Path(":memory:")
+
+_LIMITS: Final[Limits] = Limits(
+    caption=1024,
+    message=4096,
+)
 
 
 async def _same_peer(peer_id: ChatIdType) -> ChatIdType:
@@ -87,7 +92,14 @@ def _measure_new_posts(
         running = AsyncExitStack()
 
         async def start() -> MessageHandler:
-            sender = await running.enter_async_context(Sender.open(client, deliveries=deliveries))
+            sender = await running.enter_async_context(
+                Sender.open(
+                    client,
+                    deliveries=deliveries,
+                    limits=_LIMITS,
+                )
+            )
+
             reposting = add_reposting(
                 client,
                 routes=routes,

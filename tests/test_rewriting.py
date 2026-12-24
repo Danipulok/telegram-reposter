@@ -148,10 +148,10 @@ def _rich() -> types.Message:
 
 def _covered(item: Item) -> list[str]:
     """Each entity of the item as its type and the text it covers."""
-    units = item.text.encode("utf-16-le")
+    units = item.text.text.encode("utf-16-le")
     return [
         f"{type(entity).__name__}: {units[2 * entity.offset : 2 * (entity.offset + entity.length)].decode('utf-16-le')}"
-        for entity in item.entities
+        for entity in item.text.entities
     ]
 
 
@@ -326,7 +326,7 @@ def test_a_replaced_part_keeps_the_formatting_around_it(
         chance=random.Random(0),
     )
 
-    assert [item.text for item in items] == [rewritten_text]
+    assert [item.text.text for item in items] == [rewritten_text]
     assert [_covered(item) for item in items] == [covered]
 
 
@@ -370,7 +370,7 @@ def test_an_album_is_sent_anew_whole_with_its_media_when_one_caption_changes() -
         chance=random.Random(0),
     )
 
-    assert [(item.media, item.text, item.invert_media) for item in items] == [
+    assert [(item.media, item.text.text, item.invert_media) for item in items] == [
         (_PHOTO, "Mirror", True),
         (_PHOTO, "", False),
     ]
@@ -522,7 +522,7 @@ def test_a_template_wraps_the_text_and_fills_what_the_post_names(
         chance=random.Random(0),
     )
 
-    assert [item.text for item in items] == [templated_text]
+    assert [item.text.text for item in items] == [templated_text]
     assert [_covered(item) for item in items] == [covered]
 
 
@@ -589,7 +589,7 @@ def test_a_line_a_replacement_removes_leaves_no_gap_before_the_signature() -> No
         chance=random.Random(0),
     )
 
-    assert item.text == "Hi\n\nMine"
+    assert item.text.text == "Hi\n\nMine"
 
 
 def test_a_template_that_only_changes_the_formatting_sends_the_post_anew() -> None:
@@ -616,7 +616,7 @@ def test_a_forward_from_a_channel_links_its_post() -> None:
         chance=random.Random(0),
     )
 
-    assert item.entities == (
+    assert item.text.entities == (
         raw.types.MessageEntityTextUrl(
             offset=14,
             length=4,
@@ -636,7 +636,7 @@ def test_a_forward_from_a_user_mentions_them() -> None:
         chance=random.Random(0),
     )
 
-    assert item.entities == (
+    assert item.text.entities == (
         raw.types.MessageEntityMentionName(
             offset=14,
             length=7,
@@ -650,7 +650,7 @@ def test_each_post_gets_one_of_the_signatures_at_random() -> None:
     chance = random.Random(0)
 
     texts = {
-        item.text
+        item.text.text
         for _ in range(20)
         for item in rewritten(
             route,
@@ -669,7 +669,7 @@ def test_an_album_gets_the_template_on_its_caption() -> None:
         chance=random.Random(0),
     )
 
-    assert [item.text for item in items] == ["", "Hello\n\nMine"]
+    assert [item.text.text for item in items] == ["", "Hello\n\nMine"]
 
 
 def test_an_album_with_no_caption_gets_the_template_on_its_first_item() -> None:
@@ -679,7 +679,7 @@ def test_an_album_with_no_caption_gets_the_template_on_its_first_item() -> None:
         chance=random.Random(0),
     )
 
-    assert [item.text for item in items] == ["Mine", ""]
+    assert [item.text.text for item in items] == ["Mine", ""]
 
 
 @pytest.mark.parametrize(
@@ -738,4 +738,4 @@ def test_the_replacements_still_apply_where_the_template_cannot() -> None:
         chance=random.Random(0),
     )
 
-    assert [item.text for item in items] == ["Mirror"]
+    assert [item.text.text for item in items] == ["Mirror"]

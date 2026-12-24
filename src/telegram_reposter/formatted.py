@@ -174,8 +174,56 @@ class FormattedText:
 
     def stripped(self) -> Self:
         """Without leading and trailing whitespace, which Telegram would strip, each entity cut to what is left."""
-        text = self.text.strip()
-        lead: int = len(self.text) - len(self.text.lstrip())
+        return self._sliced(
+            start=0,
+            end=len(self.text),
+        )
+
+    def split(self, limit: int) -> tuple[Self, ...]:
+        """Pieces of at most `limit` characters, each stripped, each keeping the formatting over it; one for no text.
+
+        A piece ends at the last line break within the limit, else at the last space, else at the limit itself.
+        """
+        pieces: list[Self] = []
+        start: int = len(self.text) - len(self.text.lstrip())
+        last: int = len(self.text.rstrip())
+
+        while last - start > limit:
+            end = self.text.rfind("\n", start + 1, start + limit + 1)
+            if end == -1:
+                end = self.text.rfind(" ", start + 1, start + limit + 1)
+
+            if end == -1:
+                end = start + limit
+
+            piece = self._sliced(
+                start=start,
+                end=end,
+            )
+
+            pieces.append(piece)
+            # The break between two pieces starts neither.
+            start = len(self.text) - len(self.text[end:].lstrip())
+
+        piece = self._sliced(
+            start=start,
+            end=last,
+        )
+
+        pieces.append(piece)
+
+        return tuple(pieces)
+
+    def _sliced(
+        self,
+        *,
+        start: int,
+        end: int,
+    ) -> Self:
+        """The text from `start` to `end` without the whitespace around it, each entity cut to what is left."""
+        piece = self.text[start:end]
+        text = piece.strip()
+        lead: int = start + len(piece) - len(piece.lstrip())
         spans = tuple(
             _Span(
                 entity=span.entity,

@@ -19,12 +19,17 @@ from structlog.testing import capture_logs
 from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.deliveries import Deliveries, Status
 from telegram_reposter.reposting import add_reposting
-from telegram_reposter.sending import Sender
+from telegram_reposter.sending import Limits, Sender
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
 
 _SOURCE_ID: Final[int] = -1001
 _OTHER_SOURCE_ID: Final[int] = -1002
+
+_LIMITS: Final[Limits] = Limits(
+    caption=1024,
+    message=4096,
+)
 
 _SKIPPING_ADS: Final[ResolvedRoute] = ResolvedRoute(
     route=Route(
@@ -95,7 +100,11 @@ async def _hand_over(
     held: Sequence[types.Message] = (),
 ) -> None:
     """Hand `held` to the handler, catch up, hand `messages` over one by one, then stop, which sends what is queued."""
-    async with Sender.open(client, deliveries=deliveries) as sender:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
         reposting = add_reposting(
             client,
             routes=routes,
