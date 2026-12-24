@@ -2,6 +2,7 @@ import logging
 import re
 import sys
 from collections.abc import AsyncGenerator, Collection, Mapping
+from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -90,12 +91,21 @@ def _client() -> MagicMock:
     return client
 
 
+@dataclass(frozen=True, slots=True)
+class _Build:
+    """One `build_client` call."""
+
+    session: str
+    app: TelegramApp
+    workdir: Path
+
+
 def _use_client(
     monkeypatch: pytest.MonkeyPatch,
     *,
     client: MagicMock,
-) -> list[tuple[str, TelegramApp, Path]]:
-    built: list[tuple[str, TelegramApp, Path]] = []
+) -> list[_Build]:
+    built: list[_Build] = []
 
     def record_build(
         session: str,
@@ -103,7 +113,14 @@ def _use_client(
         app: TelegramApp,
         workdir: Path,
     ) -> MagicMock:
-        built.append((session, app, workdir))
+        build = _Build(
+            session=session,
+            app=app,
+            workdir=workdir,
+        )
+
+        built.append(build)
+
         return client
 
     monkeypatch.setattr(cli, "build_client", record_build)
@@ -165,7 +182,14 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         api_id=94575,
         api_hash="0123abcd",
     )
-    assert built == [("account", app, tmp_path)]
+
+    assert built == [
+        _Build(
+            session="account",
+            app=app,
+            workdir=tmp_path,
+        ),
+    ]
 
     idle.assert_awaited_once()
     client.__aexit__.assert_awaited_once()

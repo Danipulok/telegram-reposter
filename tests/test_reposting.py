@@ -225,13 +225,13 @@ async def test_a_channel_post_copied_into_its_discussion_group_is_not_sent(
     assert client.forward_messages.await_count == (2 if sent else 0)
 
 
-def _sent(client: MagicMock) -> Counter[tuple[ChatIdType, int]]:
-    """How many times each `(chat id, message id)` was forwarded."""
-    return Counter(
-        (sent_call.kwargs["from_chat_id"], message_id)
-        for sent_call in client.forward_messages.await_args_list
-        for message_id in sent_call.kwargs["message_ids"]
-    )
+def _sent(client: MagicMock) -> dict[ChatIdType, Counter[int]]:
+    """How many times each message of each source chat was forwarded."""
+    sent: dict[ChatIdType, Counter[int]] = {}
+    for sent_call in client.forward_messages.await_args_list:
+        sent.setdefault(sent_call.kwargs["from_chat_id"], Counter()).update(sent_call.kwargs["message_ids"])
+
+    return sent
 
 
 async def test_a_message_handed_over_again_is_sent_once_also_after_a_restart(
@@ -266,10 +266,8 @@ async def test_a_message_handed_over_again_is_sent_once_also_after_a_restart(
         await handler.callback(client, _message(_SOURCE_ID, message_id=9))
 
     assert _sent(client) == {
-        (_SOURCE_ID, 7): 2,
-        (_OTHER_SOURCE_ID, 7): 1,
-        (_SOURCE_ID, 8): 2,
-        (_SOURCE_ID, 9): 2,
+        _SOURCE_ID: {7: 2, 8: 2, 9: 2},
+        _OTHER_SOURCE_ID: {7: 1},
     }
 
 
@@ -302,12 +300,16 @@ async def test_only_published_posts_are_handled(
     assert await handler.filters(client, message) is handled
 
 
-def _statuses(store_file: Path) -> dict[tuple[int, int], str]:
-    """The status of each `(message id, target)` row in the store file."""
+def _statuses(store_file: Path) -> dict[ChatIdType, dict[int, str]]:
+    """The status of each message the store file holds, by target."""
     with closing(sqlite3.connect(store_file)) as connection:
         rows = connection.execute("SELECT message_id, target_id, status FROM deliveries").fetchall()
 
-    return {(message_id, target): status for message_id, target, status in rows}
+    statuses: dict[ChatIdType, dict[int, str]] = {}
+    for message_id, target, status in rows:
+        statuses.setdefault(target, {})[message_id] = status
+
+    return statuses
 
 
 @pytest.mark.parametrize(
@@ -344,7 +346,7 @@ async def test_a_failing_target_is_logged_recorded_and_the_next_one_still_served
     await handler.callback(client, _message(_SOURCE_ID))
 
     assert client.forward_messages.await_count == 2
-    assert _statuses(store_file) == {(7, -2001): status, (7, -2002): "sent"}
+    assert _statuses(store_file) == {-2001: {7: status}, -2002: {7: "sent"}}
     assert logs == snapshot(
         [
             {
@@ -552,7 +554,7 @@ async def test_an_album_whose_read_fails_is_read_again_at_its_next_item(
         }
     )
 
-    assert _sent(client) == {(_SOURCE_ID, 7): 2, (_SOURCE_ID, 8): 2, (_SOURCE_ID, 9): 2}
+    assert _sent(client) == {_SOURCE_ID: {7: 2, 8: 2, 9: 2}}
 
 
 async def test_an_album_read_that_does_not_return_is_cut_at_the_flood_wait_limit(
