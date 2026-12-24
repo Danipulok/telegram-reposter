@@ -1,60 +1,63 @@
-"""The words and patterns a route replaces in a copied post, each formatting kept on the text it covered."""
+"""What a copying route sends anew: the post with its words and patterns replaced, then wrapped in its template."""
 
-import copy
 import functools
-import itertools
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
+
+from pyrogram import enums, raw, types
+
+from telegram_reposter.config import PLACEHOLDER
+from telegram_reposter.formatted import FormattedText
+from telegram_reposter.sending import is_sendable_anew
 
 if TYPE_CHECKING:
+    import random
     from collections.abc import Sequence
 
-    from pyrogram import raw, types
-
-    from telegram_reposter.config import Route
+    from telegram_reposter.config import Route, Template
 
 __all__ = [
     "Item",
     "rewritten",
 ]
 
+# A chat's id is the channel's own id with this added and the sign turned.
+#  https://core.telegram.org/api/bots/ids
+_CHANNEL_ID_SHIFT: Final[int] = 1_000_000_000_000
+
+_GROUPS: Final[frozenset[enums.ChatType]] = frozenset(
+    {
+        enums.ChatType.GROUP,
+        enums.ChatType.SUPERGROUP,
+        enums.ChatType.FORUM,
+    }
+)
+
+_NOTHING: Final[FormattedText] = FormattedText(text="")
+
 
 @dataclass(frozen=True, slots=True)
 class Item:
-    """One message of a post to send anew: the source's media, and its text and entities after the replacements."""
+    """One message of a post to send anew: the source's media, and its text as the route makes it."""
 
     media: raw.base.MessageMedia | None
-    text: str
-    entities: tuple[raw.base.MessageEntity, ...]
+    text: FormattedText
     invert_media: bool
-
-
-@dataclass(frozen=True, slots=True)
-class _Edit:
-    """A match from `start` to `end` of the text, replaced by `length` characters."""
-
-    start: int
-    end: int
-    length: int
-
-
-@dataclass(frozen=True, slots=True)
-class _Span:
-    """The text an entity covers, from `start` to `end` in characters."""
-
-    entity: raw.base.MessageEntity
-    start: int
-    end: int
 
 
 def rewritten(
     route: Route,
     *,
     messages: Sequence[types.Message],
+    chance: random.Random,
 ) -> tuple[Item, ...]:
-    """`messages` after the replacements of `route`, or nothing when they change no text or the post is protected."""
-    if not route.replace_words and not route.replace_patterns:
+    """`messages` as `route` sends them anew; nothing when it changes no text or formatting, or the post is protected.
+
+    A template goes on the first message with text, the first one when none has, and only on a post that can be sent
+    anew; any other is copied as it is.
+    """
+    if not route.replace_words and not route.replace_patterns and route.template is None:
         return ()
 
     # `kurigram` keeps the message it parsed from, typed as optional though it sets it on every message it reads.
@@ -65,128 +68,163 @@ def rewritten(
     if any(source.noforwards for source in sources):
         return ()
 
-    items = [_rewrite(route, source=source) for source in sources]
-    if all(item.text == source.message for item, source in zip(items, sources, strict=True)):
+    texts = [_replaced(route, source=source) for source in sources]
+    if route.template is not None and all(is_sendable_anew(source) for source in sources):
+        first = next((index for index, text in enumerate(texts) if text.text), 0)
+        texts[first] = _templated(
+            route.template,
+            text=texts[first],
+            message=messages[0],
+            chance=chance,
+        )
+
+    if all(
+        text.text == source.message and text.entities == tuple(source.entities or ())
+        for text, source in zip(texts, sources, strict=True)
+    ):
         return ()
 
-    return tuple(items)
+    return tuple(
+        Item(
+            media=source.media,
+            text=text,
+            invert_media=bool(source.invert_media),
+        )
+        for text, source in zip(texts, sources, strict=True)
+    )
 
 
-def _rewrite(
+def _replaced(
     route: Route,
     *,
     source: raw.types.Message,
-) -> Item:
-    text = source.message
-    entities: list[raw.base.MessageEntity] = source.entities or []
-    points = {unit: point for point, unit in enumerate(_units(text))}
-    spans = [
-        _Span(
-            entity=entity,
-            start=points[entity.offset],
-            end=points[entity.offset + entity.length],
-        )
-        for entity in entities
-    ]
-
-    # A word is a pattern matching it literally, and a `\` in its replacement stays a `\`.
-    words = {re.compile(re.escape(old)): new.replace("\\", "\\\\") for old, new in route.replace_words.items()}
-
-    for pattern, template in itertools.chain(words.items(), route.replace_patterns.items()):
-        edits: list[_Edit] = []
-        text = pattern.sub(
-            functools.partial(
-                _expand,
-                template=template,
-                edits=edits,
-            ),
-            text,
-        )
-
-        # An entity a replacement emptied is dropped at once, so a later match around its place cannot widen it again.
-        spans = [
-            _Span(
-                entity=span.entity,
-                start=_moved(
-                    span.start,
-                    edits=edits,
-                    is_end=False,
-                ),
-                end=_moved(
-                    span.end,
-                    edits=edits,
-                    is_end=True,
-                ),
-            )
-            for span in spans
-            if span.start != span.end
-        ]
-
-    units = _units(text)
-    kept: list[raw.base.MessageEntity] = []
-    for span in spans:
-        # The last replacement removed all the text the entity covered.
-        if span.start == span.end:
-            continue
-
-        shifted = copy.copy(span.entity)
-        shifted.offset = units[span.start]
-        shifted.length = units[span.end] - units[span.start]
-        kept.append(shifted)
-
-    return Item(
-        media=source.media,
-        text=text,
-        entities=tuple(kept),
-        invert_media=bool(source.invert_media),
+) -> FormattedText:
+    text = FormattedText.from_telegram(
+        source.message,
+        entities=source.entities or [],
     )
 
+    for old, new in route.replace_words.items():
+        text = text.replaced(
+            re.compile(re.escape(old)),
+            replacement=functools.partial(
+                _constant,
+                value=FormattedText(text=new),
+            ),
+        )
 
-def _expand(
+    for pattern, template in route.replace_patterns.items():
+        text = text.replaced(
+            pattern,
+            replacement=functools.partial(
+                _expanded,
+                template=template,
+            ),
+        )
+
+    return text
+
+
+def _constant(
+    _match: re.Match[str],
+    /,
+    *,
+    value: FormattedText,
+) -> FormattedText:
+    return value
+
+
+def _expanded(
     match: re.Match[str],
+    /,
     *,
     template: str,
-    edits: list[_Edit],
-) -> str:
-    replacement = match.expand(template)
-    edit = _Edit(
-        start=match.start(),
-        end=match.end(),
-        length=len(replacement),
+) -> FormattedText:
+    return FormattedText(text=match.expand(template))
+
+
+def _templated(
+    template: Template,
+    *,
+    text: FormattedText,
+    message: types.Message,
+    chance: random.Random,
+) -> FormattedText:
+    values = {
+        "text": text.stripped(),
+        "signature": chance.choice(template.signatures) if template.signatures else _NOTHING,
+        "origin": _filled(template.origin, value=_origin(message)),
+        "author": _filled(template.author, value=_author(message)),
+    }
+
+    return template.text.replaced(
+        PLACEHOLDER,
+        replacement=lambda match: values[match[1]],
+    ).stripped()
+
+
+def _filled(
+    wording: FormattedText,
+    *,
+    value: FormattedText | None,
+) -> FormattedText:
+    """`wording` with its placeholder filled by `value`, or nothing where `value` names nobody (a deleted account)."""
+    if value is None or not value.text:
+        return _NOTHING
+
+    return wording.replaced(
+        PLACEHOLDER,
+        replacement=functools.partial(
+            _constant,
+            value=value,
+        ),
     )
 
-    edits.append(edit)
-    return replacement
 
+def _origin(message: types.Message) -> FormattedText | None:
+    """The chat or user `message` was forwarded from: a channel linked to its post, a user mentioned.
 
-def _moved(
-    position: int,
-    *,
-    edits: Sequence[_Edit],
-    is_end: bool,
-) -> int:
-    """Where an entity's start or end lands once `edits` are made.
-
-    Inside a match, a start goes to the start of the replacement and an end to its end, so an entity a match cuts
-    or holds covers the whole replacement, and is empty only when the replacement is.
+    `kurigram` types each part of an origin as optional, so one it could not name names nothing.
     """
-    shift: int = 0
-    for edit in edits:
-        if position < edit.start or (is_end and position == edit.start):
-            return position + shift
+    origin = message.forward_origin
+    if isinstance(origin, types.MessageOriginChannel) and (chat := origin.chat) is not None and chat.id is not None:
+        link = raw.types.MessageEntityTextUrl(
+            offset=0,
+            length=0,
+            url=f"https://t.me/c/{-chat.id - _CHANNEL_ID_SHIFT}/{origin.message_id}",
+        )
 
-        if position > edit.end or (not is_end and position == edit.end):
-            shift += edit.length - (edit.end - edit.start)
-            continue
+        return FormattedText.covered(chat.title or "", entity=link)
 
-        return edit.start + shift + (edit.length if is_end else 0)
+    if isinstance(origin, types.MessageOriginUser) and origin.sender_user is not None:
+        # The sender names the user through the source message, which works for a user the account never met.
+        mention = raw.types.MessageEntityMentionName(
+            offset=0,
+            length=0,
+            user_id=origin.sender_user.id,
+        )
 
-    return position + shift
+        return FormattedText.covered(origin.sender_user.full_name or "", entity=mention)
+
+    if isinstance(origin, types.MessageOriginChat) and origin.sender_chat is not None:
+        return FormattedText(text=origin.sender_chat.title or "")
+
+    if isinstance(origin, types.MessageOriginHiddenUser | types.MessageOriginImport) and origin.sender_user_name:
+        return FormattedText(text=origin.sender_user_name)
+
+    return None
 
 
-def _units(text: str) -> list[int]:
-    """The UTF-16 offset of each character of `text`, and of its end: Telegram counts entities in UTF-16 units.
+def _author(message: types.Message) -> FormattedText | None:
+    """Who wrote a group's message; `None` for the chat's own post, such as an anonymous admin's."""
+    chat = message.chat
+    if chat is None or chat.type not in _GROUPS:
+        return None
 
-    https://core.telegram.org/api/entities#entity-length
-    """
-    return [0, *itertools.accumulate(len(character.encode("utf-16-le")) // 2 for character in text)]
+    if message.from_user is not None:
+        return FormattedText(text=message.from_user.full_name or "")
+
+    if message.sender_chat is not None and message.sender_chat.id != chat.id:
+        return FormattedText(text=message.sender_chat.title or "")
+
+    return None

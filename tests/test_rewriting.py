@@ -1,7 +1,8 @@
-from typing import Final
+import random
+from typing import Any, Final
 
 import pytest
-from pyrogram import raw, types
+from pyrogram import enums, raw, types
 
 from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.rewriting import Item, rewritten
@@ -18,10 +19,57 @@ _PHOTO: Final[raw.types.MessageMediaPhoto] = raw.types.MessageMediaPhoto(
 )
 
 
+_BOLD_SIGNATURE: Final[dict[str, Any]] = {"text": "{text}\n\n{signature}", "signatures": ["<b>Mine</b>"]}
+
+_ORIGIN: Final[dict[str, Any]] = {"text": "{author}{text}{origin}"}
+
+_CHANNEL: Final[types.Chat] = types.Chat(
+    id=-1001234567890,
+    type=enums.ChatType.CHANNEL,
+    title="News",
+)
+
+_GROUP: Final[types.Chat] = types.Chat(
+    id=-1009876543210,
+    type=enums.ChatType.SUPERGROUP,
+    title="Chat",
+)
+
+_ANN: Final[types.User] = types.User(
+    id=42,
+    first_name="Ann",
+    last_name="Lee",
+)
+
+# A deleted account has no name.
+_DELETED: Final[types.User] = types.User(
+    id=43,
+    is_deleted=True,
+)
+
+_DOCUMENT: Final[raw.types.MessageMediaDocument] = raw.types.MessageMediaDocument(
+    document=raw.types.Document(
+        id=3,
+        access_hash=4,
+        file_reference=b"",
+        date=0,
+        mime_type="application/pdf",
+        size=1,
+        dc_id=2,
+        attributes=[],
+    ),
+)
+
+_PREVIEW: Final[raw.types.MessageMediaWebPage] = raw.types.MessageMediaWebPage(
+    webpage=raw.types.WebPageEmpty(id=5),
+)
+
+
 def _route(
     *,
     words: dict[str, str] | None = None,
     patterns: dict[str, str] | None = None,
+    template: dict[str, Any] | None = None,
 ) -> Route:
     return Route.model_validate(
         {
@@ -31,6 +79,7 @@ def _route(
             "mode": Mode.COPY,
             "replace_words": words or {},
             "replace_patterns": patterns or {},
+            "template": template,
         },
     )
 
@@ -60,12 +109,49 @@ def _message(
     )
 
 
+def _posted(
+    *,
+    chat: types.Chat | None = None,
+    from_user: types.User | None = None,
+    sender_chat: types.Chat | None = None,
+    forward_origin: types.MessageOrigin | None = None,
+) -> types.Message:
+    """A post saying "Hello", sent in `chat` by `from_user` or as `sender_chat`, or forwarded from `forward_origin`."""
+    message = _message("Hello")
+    message.chat = chat
+    message.from_user = from_user
+    message.sender_chat = sender_chat
+    message.forward_origin = forward_origin
+
+    return message
+
+
+def _rich() -> types.Message:
+    """A rich message, a post built of blocks such as headings and lists."""
+    source = raw.types.Message(
+        id=7,
+        peer_id=raw.types.PeerChannel(channel_id=1),
+        date=0,
+        message="Heading",
+        rich_message=raw.types.RichMessage(
+            blocks=[],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    return types.Message(
+        id=7,
+        raw=source,
+    )
+
+
 def _covered(item: Item) -> list[str]:
     """Each entity of the item as its type and the text it covers."""
-    units = item.text.encode("utf-16-le")
+    units = item.text.text.encode("utf-16-le")
     return [
         f"{type(entity).__name__}: {units[2 * entity.offset : 2 * (entity.offset + entity.length)].decode('utf-16-le')}"
-        for entity in item.entities
+        for entity in item.text.entities
     ]
 
 
@@ -234,22 +320,38 @@ def test_a_replaced_part_keeps_the_formatting_around_it(
     rewritten_text: str,
     covered: list[str],
 ) -> None:
-    items = rewritten(route, messages=[_message(text, entities=entities)])
+    items = rewritten(
+        route,
+        messages=[_message(text, entities=entities)],
+        chance=random.Random(0),
+    )
 
-    assert [item.text for item in items] == [rewritten_text]
+    assert [item.text.text for item in items] == [rewritten_text]
     assert [_covered(item) for item in items] == [covered]
 
 
 def test_a_post_the_replacements_do_not_change_is_left_as_it_is() -> None:
     route = _route(words={"Source": "Mirror"})
 
-    assert rewritten(route, messages=[_message("Nothing to change", media=_PHOTO), _message("")]) == ()
+    items = rewritten(
+        route,
+        messages=[_message("Nothing to change", media=_PHOTO), _message("")],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
 
 
 def test_a_protected_post_is_never_sent_anew() -> None:
     route = _route(words={"Source": "Mirror"})
 
-    assert rewritten(route, messages=[_message("Source", noforwards=True)]) == ()
+    items = rewritten(
+        route,
+        messages=[_message("Source", noforwards=True)],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
 
 
 def test_an_album_is_sent_anew_whole_with_its_media_when_one_caption_changes() -> None:
@@ -265,9 +367,375 @@ def test_an_album_is_sent_anew_whole_with_its_media_when_one_caption_changes() -
             ),
             _message("", media=_PHOTO),
         ],
+        chance=random.Random(0),
     )
 
-    assert [(item.media, item.text, item.invert_media) for item in items] == [
+    assert [(item.media, item.text.text, item.invert_media) for item in items] == [
         (_PHOTO, "Mirror", True),
         (_PHOTO, "", False),
     ]
+
+
+@pytest.mark.parametrize(
+    ("template", "message", "templated_text", "covered"),
+    [
+        pytest.param(
+            {"text": "<i>{text}</i>\n\n{signature}", "signatures": ["<b>Mine</b>"]},
+            _message(
+                "Hello world",
+                entities=[
+                    raw.types.MessageEntityBold(
+                        offset=6,
+                        length=5,
+                    )
+                ],
+            ),
+            "Hello world\n\nMine",
+            ["MessageEntityItalic: Hello world", "MessageEntityBold: world", "MessageEntityBold: Mine"],
+            id="formatting-around-the-text-and-in-the-signature",
+        ),
+        pytest.param(
+            _BOLD_SIGNATURE,
+            _message("", media=_PHOTO),
+            "Mine",
+            ["MessageEntityBold: Mine"],
+            id="caption-of-only-the-signature-stripped",
+        ),
+        pytest.param(
+            {"text": "{text}\n{signature}", "signatures": ['<a href="https://t.me/mine">Mine</a>']},
+            _message("Hello"),
+            "Hello\nMine",
+            ["MessageEntityTextUrl: Mine"],
+            id="link-in-the-signature",
+        ),
+        pytest.param(
+            _BOLD_SIGNATURE,
+            _message("Hello", media=_DOCUMENT),
+            "Hello\n\nMine",
+            ["MessageEntityBold: Mine"],
+            id="file",
+        ),
+        pytest.param(
+            _BOLD_SIGNATURE,
+            _message("See https://example.com", media=_PREVIEW),
+            "See https://example.com\n\nMine",
+            ["MessageEntityBold: Mine"],
+            id="link-preview",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                forward_origin=types.MessageOriginChannel(
+                    chat=_CHANNEL,
+                    message_id=5,
+                ),
+            ),
+            "Hello\n\n↓ from News",
+            ["MessageEntityTextUrl: News"],
+            id="forwarded-from-a-channel",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                forward_origin=types.MessageOriginUser(sender_user=_ANN),
+            ),
+            "Hello\n\n↓ from Ann Lee",
+            ["MessageEntityMentionName: Ann Lee"],
+            id="forwarded-from-a-user",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                forward_origin=types.MessageOriginHiddenUser(sender_user_name="Bob"),
+            ),
+            "Hello\n\n↓ from Bob",
+            [],
+            id="forwarded-from-a-hidden-user",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                chat=_GROUP,
+                from_user=_ANN,
+            ),
+            "Ann Lee\nHello",
+            ["MessageEntityBold: Ann Lee"],
+            id="written-in-a-group",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                forward_origin=types.MessageOriginChat(sender_chat=_GROUP),
+            ),
+            "Hello\n\n↓ from Chat",
+            [],
+            id="forwarded-from-a-group",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                chat=types.Chat(
+                    id=-9876,
+                    type=enums.ChatType.GROUP,
+                ),
+                from_user=_ANN,
+            ),
+            "Ann Lee\nHello",
+            ["MessageEntityBold: Ann Lee"],
+            id="written-in-a-basic-group",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                chat=types.Chat(
+                    id=-1009876543211,
+                    type=enums.ChatType.FORUM,
+                ),
+                from_user=_ANN,
+            ),
+            "Ann Lee\nHello",
+            ["MessageEntityBold: Ann Lee"],
+            id="written-in-a-group-with-topics",
+        ),
+        pytest.param(
+            _ORIGIN,
+            _posted(
+                chat=_GROUP,
+                sender_chat=_CHANNEL,
+            ),
+            "News\nHello",
+            ["MessageEntityBold: News"],
+            id="written-in-a-group-as-a-channel",
+        ),
+    ],
+)
+def test_a_template_wraps_the_text_and_fills_what_the_post_names(
+    *,
+    template: dict[str, Any],
+    message: types.Message,
+    templated_text: str,
+    covered: list[str],
+) -> None:
+    items = rewritten(
+        _route(template=template),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert [item.text.text for item in items] == [templated_text]
+    assert [_covered(item) for item in items] == [covered]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param(_message("Hello"), id="nothing-to-name"),
+        pytest.param(
+            _posted(
+                chat=_CHANNEL,
+                from_user=_ANN,
+            ),
+            id="posted-in-a-channel",
+        ),
+        pytest.param(
+            _posted(
+                chat=_GROUP,
+                sender_chat=_GROUP,
+            ),
+            id="written-by-an-anonymous-admin",
+        ),
+        pytest.param(
+            _posted(
+                chat=_GROUP,
+                from_user=_DELETED,
+            ),
+            id="written-by-a-deleted-account",
+        ),
+        pytest.param(
+            _posted(
+                forward_origin=types.MessageOriginUser(sender_user=_DELETED),
+            ),
+            id="forwarded-from-a-deleted-account",
+        ),
+    ],
+)
+def test_a_post_the_template_adds_nothing_to_is_copied_as_it_is(message: types.Message) -> None:
+    items = rewritten(
+        _route(template=_ORIGIN),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
+
+
+def test_the_whitespace_a_template_leaves_around_nothing_is_dropped() -> None:
+    items = rewritten(
+        _route(template={"text": "{text}\n\n{origin}"}),
+        messages=[_message("Hello")],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
+
+
+def test_a_line_a_replacement_removes_leaves_no_gap_before_the_signature() -> None:
+    (item,) = rewritten(
+        _route(
+            patterns={r"(?m)^Source: .*$": ""},
+            template=_BOLD_SIGNATURE,
+        ),
+        messages=[_message("Hi\nSource: x")],
+        chance=random.Random(0),
+    )
+
+    assert item.text.text == "Hi\n\nMine"
+
+
+def test_a_template_that_only_changes_the_formatting_sends_the_post_anew() -> None:
+    (item,) = rewritten(
+        _route(template={"text": "<b>{text}</b>"}),
+        messages=[_message("Hello")],
+        chance=random.Random(0),
+    )
+
+    assert _covered(item) == ["MessageEntityBold: Hello"]
+
+
+def test_a_forward_from_a_channel_links_its_post() -> None:
+    message = _posted(
+        forward_origin=types.MessageOriginChannel(
+            chat=_CHANNEL,
+            message_id=5,
+        ),
+    )
+
+    (item,) = rewritten(
+        _route(template=_ORIGIN),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert item.text.entities == (
+        raw.types.MessageEntityTextUrl(
+            offset=14,
+            length=4,
+            url="https://t.me/c/1234567890/5",
+        ),
+    )
+
+
+def test_a_forward_from_a_user_mentions_them() -> None:
+    message = _posted(
+        forward_origin=types.MessageOriginUser(sender_user=_ANN),
+    )
+
+    (item,) = rewritten(
+        _route(template=_ORIGIN),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert item.text.entities == (
+        raw.types.MessageEntityMentionName(
+            offset=14,
+            length=7,
+            user_id=42,
+        ),
+    )
+
+
+def test_each_post_gets_one_of_the_signatures_at_random() -> None:
+    route = _route(template={"text": "{text} {signature}", "signatures": ["A", "B"]})
+    chance = random.Random(0)
+
+    texts = {
+        item.text.text
+        for _ in range(20)
+        for item in rewritten(
+            route,
+            messages=[_message("Hello")],
+            chance=chance,
+        )
+    }
+
+    assert texts == {"Hello A", "Hello B"}
+
+
+def test_an_album_gets_the_template_on_its_caption() -> None:
+    items = rewritten(
+        _route(template=_BOLD_SIGNATURE),
+        messages=[_message("", media=_PHOTO), _message("Hello", media=_PHOTO)],
+        chance=random.Random(0),
+    )
+
+    assert [item.text.text for item in items] == ["", "Hello\n\nMine"]
+
+
+def test_an_album_with_no_caption_gets_the_template_on_its_first_item() -> None:
+    items = rewritten(
+        _route(template=_BOLD_SIGNATURE),
+        messages=[_message("", media=_PHOTO), _message("", media=_PHOTO)],
+        chance=random.Random(0),
+    )
+
+    assert [item.text.text for item in items] == ["Mine", ""]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        pytest.param(
+            _message(
+                "Vote",
+                media=raw.types.MessageMediaPoll(
+                    poll=raw.types.Poll(
+                        id=1,
+                        question=raw.types.TextWithEntities(
+                            text="Which?",
+                            entities=[],
+                        ),
+                        answers=[],
+                        hash=0,
+                    ),
+                    results=raw.types.PollResults(),
+                ),
+            ),
+            id="poll",
+        ),
+        pytest.param(_rich(), id="rich-message"),
+        pytest.param(_message("Source", noforwards=True), id="protected"),
+    ],
+)
+def test_a_post_that_cannot_be_sent_anew_is_copied_without_its_template(message: types.Message) -> None:
+    items = rewritten(
+        _route(template=_BOLD_SIGNATURE),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
+
+
+def test_the_replacements_still_apply_where_the_template_cannot() -> None:
+    message = _message(
+        "Source",
+        media=raw.types.MessageMediaGeo(
+            geo=raw.types.GeoPoint(
+                long=1.0,
+                lat=2.0,
+                access_hash=3,
+            ),
+        ),
+    )
+
+    items = rewritten(
+        _route(
+            words={"Source": "Mirror"},
+            template=_BOLD_SIGNATURE,
+        ),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert [item.text.text for item in items] == ["Mirror"]

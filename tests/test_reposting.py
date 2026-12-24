@@ -1,4 +1,5 @@
 import asyncio
+import random
 import re
 from collections import Counter
 from collections.abc import AsyncGenerator, Sequence
@@ -18,12 +19,17 @@ from structlog.testing import capture_logs
 from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.deliveries import Deliveries, Status
 from telegram_reposter.reposting import add_reposting
-from telegram_reposter.sending import Sender
+from telegram_reposter.sending import Limits, Sender
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
 
 _SOURCE_ID: Final[int] = -1001
 _OTHER_SOURCE_ID: Final[int] = -1002
+
+_LIMITS: Final[Limits] = Limits(
+    caption=1024,
+    message=4096,
+)
 
 _SKIPPING_ADS: Final[ResolvedRoute] = ResolvedRoute(
     route=Route(
@@ -94,12 +100,17 @@ async def _hand_over(
     held: Sequence[types.Message] = (),
 ) -> None:
     """Hand `held` to the handler, catch up, hand `messages` over one by one, then stop, which sends what is queued."""
-    async with Sender.open(client, deliveries=deliveries) as sender:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
         reposting = add_reposting(
             client,
             routes=routes,
             sender=sender,
             deliveries=deliveries,
+            chance=random.Random(0),
         )
 
         handler = client.add_handler.call_args.args[0]
@@ -1272,3 +1283,32 @@ async def test_a_post_sent_anew_to_two_targets_keeps_its_formatting_at_both(
         ("From Me now", [shifted]),
         ("From Me now", [shifted]),
     ]
+
+
+async def test_the_posts_of_a_template_route_get_different_signatures(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    signed = ResolvedRoute(
+        route=Route.model_validate(
+            {
+                "name": "signed",
+                "sources": Sources(chats=frozenset({_SOURCE_ID})),
+                "targets": (-2001,),
+                "mode": Mode.COPY,
+                "template": {"text": "{text} {signature}", "signatures": ["A", "B"]},
+            },
+        ),
+        chats=frozenset({_SOURCE_ID}),
+    )
+
+    await _hand_over(
+        client,
+        routes=[signed],
+        deliveries=deliveries,
+        messages=[_with_text(message_id, text="Hello") for message_id in range(7, 27)],
+    )
+
+    texts = {sent_call.args[0].message for sent_call in client.invoke.await_args_list}
+
+    assert texts == {"Hello A", "Hello B"}

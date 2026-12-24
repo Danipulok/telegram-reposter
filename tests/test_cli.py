@@ -91,10 +91,35 @@ async def _dialogs(*, from_archive: bool) -> AsyncGenerator[SimpleNamespace]:
         )
 
 
+def _answer[ReturnT](
+    query: raw.core.TLObject[ReturnT],
+    *,
+    sleep_threshold: int | None = None,  # noqa: ARG001
+) -> raw.types.help.AppConfig | None:
+    """The app config with the limits of an account without Premium, and nothing for any other request."""
+    if not isinstance(query, raw.functions.help.GetAppConfig):
+        return None
+
+    limits = [
+        raw.types.JsonObjectValue(
+            key=key,
+            value=raw.types.JsonNumber(value=value),
+        )
+        for key, value in (("caption_length_limit_default", 1024), ("message_length_limit_default", 4096))
+    ]
+
+    return raw.types.help.AppConfig(
+        hash=1,
+        config=raw.types.JsonObject(value=limits),
+    )
+
+
 @pytest.fixture
 def client(client: MagicMock) -> MagicMock:
-    """The shared client double, with three channels in its dialogs and a dispatcher to stop."""
+    """The shared client double, with three channels in its dialogs, the app config and a dispatcher to stop."""
     client.get_dialogs.side_effect = _dialogs
+    client.invoke.side_effect = _answer
+    client.me = None
     client.dispatcher = MagicMock(spec=Dispatcher)
 
     return client
@@ -243,7 +268,9 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
         ]
     )
 
-    [sent_call] = client.invoke.await_args_list
+    [config_call, sent_call] = client.invoke.await_args_list
+    assert isinstance(config_call.args[0], raw.functions.help.GetAppConfig)
+
     forward = sent_call.args[0]
     assert isinstance(forward, pyrogram.raw.functions.messages.ForwardMessages)
     assert (forward.to_peer, forward.from_peer, forward.id) == (
@@ -319,7 +346,9 @@ def test_a_stop_during_the_catch_up_sends_what_it_queued_and_leaves_the_rest_for
     )
 
     # 3 was queued; 4 was read but not yet queued, and 9 waited behind the catch-up.
-    [sent_call] = client.invoke.await_args_list
+    [config_call, sent_call] = client.invoke.await_args_list
+    assert isinstance(config_call.args[0], raw.functions.help.GetAppConfig)
+
     forward = sent_call.args[0]
     assert isinstance(forward, pyrogram.raw.functions.messages.ForwardMessages)
     assert (forward.from_peer, forward.id) == (

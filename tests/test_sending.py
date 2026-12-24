@@ -8,14 +8,15 @@ from unittest.mock import MagicMock
 
 import pytest
 from inline_snapshot import snapshot
-from pyrogram import raw
+from pyrogram import raw, types
 from pyrogram.errors import BadMsgNotification, ChatWriteForbidden, FloodPremiumWait, FloodWait, SlowmodeWait
 from structlog.testing import capture_logs
 
 from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.deliveries import Deliveries, Status
+from telegram_reposter.formatted import FormattedText
 from telegram_reposter.rewriting import Item
-from telegram_reposter.sending import Post, Sender
+from telegram_reposter.sending import Limits, Post, Sender, read_limits
 from telegram_reposter.types import ChatIdType
 
 if TYPE_CHECKING:
@@ -26,6 +27,12 @@ type _AnewQueryType = (
 )
 
 _SOURCE_ID: Final[int] = -1001
+
+# The limits of an account without Telegram Premium.
+_LIMITS: Final[Limits] = Limits(
+    caption=1024,
+    message=4096,
+)
 
 _NEWS: Final[Route] = Route(
     name="news",
@@ -69,6 +76,29 @@ _INPUT_PHOTO: Final[raw.types.InputPhoto] = raw.types.InputPhoto(
 _BOLD: Final[raw.types.MessageEntityBold] = raw.types.MessageEntityBold(
     offset=0,
     length=6,
+)
+
+_TARGET: Final[raw.types.InputPeerChannel] = raw.types.InputPeerChannel(
+    channel_id=-2001,
+    access_hash=0,
+)
+
+# Two lines of 10 characters, 21 in all, a mention over the second line's first word.
+_TWO_LINES: Final[FormattedText] = FormattedText.from_telegram(
+    "Mirror one\nMirror two",
+    entities=[
+        raw.types.MessageEntityMentionName(
+            offset=11,
+            length=6,
+            user_id=5,
+        ),
+    ],
+)
+
+# A caption limit one short of `_TWO_LINES`, so one character over it is caught.
+_TWO_LINE_LIMITS: Final[Limits] = Limits(
+    caption=20,
+    message=12,
 )
 
 
@@ -131,9 +161,6 @@ def _statuses(store_file: Path) -> dict[ChatIdType, dict[int, str]]:
     ("error", "status"),
     [
         pytest.param(ChatWriteForbidden(), "failed", id="refused"),
-        # A timeout or a lost connection may come after the post arrived.
-        pytest.param(TimeoutError("Request timed out"), "sending", id="timed-out"),
-        pytest.param(ConnectionResetError(104, "Connection reset by peer"), "sending", id="connection-lost"),
         # `kurigram` leaves `BadMsgNotification` unannotated.
         pytest.param(BadMsgNotification(48), "failed", id="not-taken"),  # type: ignore[no-untyped-call]
     ],
@@ -149,7 +176,11 @@ async def test_a_failing_target_is_logged_recorded_and_the_next_one_still_served
     client.invoke.side_effect = [error, None]
 
     with capture_logs() as logs:
-        async with Sender.open(client, deliveries=deliveries) as sender:
+        async with Sender.open(
+            client,
+            deliveries=deliveries,
+            limits=_LIMITS,
+        ) as sender:
             sender.put(_post(7, target=-2001))
             sender.put(_post(7, target=-2002))
 
@@ -222,7 +253,14 @@ async def test_a_post_a_target_makes_wait_is_sent_again_before_the_later_ones(
     )
 
     with capture_logs() as logs:
-        async with asyncio.timeout(1), Sender.open(client, deliveries=deliveries) as sender:
+        async with (
+            asyncio.timeout(1),
+            Sender.open(
+                client,
+                deliveries=deliveries,
+                limits=_LIMITS,
+            ) as sender,
+        ):
             sender.put(_post(7, target=-2001))
             sender.put(_post(8, target=-2001))
 
@@ -278,7 +316,14 @@ async def test_a_target_waiting_holds_no_other_and_a_stop_drops_only_its_posts(
     client.invoke.side_effect = answer
 
     with capture_logs() as logs:
-        async with asyncio.timeout(1), Sender.open(client, deliveries=deliveries) as sender:
+        async with (
+            asyncio.timeout(1),
+            Sender.open(
+                client,
+                deliveries=deliveries,
+                limits=_LIMITS,
+            ) as sender,
+        ):
             sender.put(_post(7, target=-2001))
             sender.put(_post(8, target=-2001))
             sender.put(_post(7, target=-2002))
@@ -333,7 +378,11 @@ async def test_a_stop_sends_what_is_queued_and_lets_the_send_in_flight_finish(
 
     client.invoke.side_effect = slow_send
 
-    async with Sender.open(client, deliveries=deliveries) as sender:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
         sender.put(_post(7, target=-2001))
         sender.put(_post(8, target=-2001))
 
@@ -347,7 +396,11 @@ async def test_a_post_is_queued_once_and_counts_as_handled_until_its_row_is_writ
     client: MagicMock,
     deliveries: Deliveries,
 ) -> None:
-    async with Sender.open(client, deliveries=deliveries) as sender:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
         sender.put(_post(7, target=-2001))
 
         queued = sender.is_handled(
@@ -397,7 +450,11 @@ async def test_the_account_sends_one_post_at_a_time_across_targets(
 
     client.invoke.side_effect = slow_send
 
-    async with Sender.open(client, deliveries=deliveries) as sender:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
         sender.put(_post(7, target=-2001))
         sender.put(_post(7, target=-2002))
 
@@ -424,34 +481,42 @@ def _item(
 ) -> Item:
     return Item(
         media=media,
-        text=text,
-        entities=(_BOLD,),
+        text=FormattedText.from_telegram(text, entities=[_BOLD] if text else []),
         invert_media=True,
     )
 
 
-async def _send_anew(
+def _anew_post(anew: tuple[Item, ...]) -> Post:
+    return Post(
+        chat_id=_SOURCE_ID,
+        message_ids=tuple(range(7, 7 + len(anew))),
+        target=-2001,
+        route=_COPY,
+        anew=anew,
+    )
+
+
+async def _sent_anew(
     client: MagicMock,
     *,
     deliveries: Deliveries,
     items: tuple[Item, ...],
-) -> _AnewQueryType:
-    """The one request the sender made for a post with `items` to send anew."""
-    post = Post(
-        chat_id=_SOURCE_ID,
-        message_ids=tuple(range(7, 7 + len(items))),
-        target=-2001,
-        route=_COPY,
-        anew=items,
-    )
+    limits: Limits = _LIMITS,
+) -> list[_AnewQueryType]:
+    """The requests the sender made, in order, for a post with `items` to send anew."""
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=limits,
+    ) as sender:
+        sender.put(_anew_post(items))
 
-    async with Sender.open(client, deliveries=deliveries) as sender:
-        sender.put(post)
+    queries: list[_AnewQueryType] = []
+    for sent_call in client.invoke.await_args_list:
+        assert sent_call.kwargs == {"sleep_threshold": 0}
+        queries.append(sent_call.args[0])
 
-    [sent_call] = client.invoke.await_args_list
-    assert sent_call.kwargs == {"sleep_threshold": 0}
-    query: _AnewQueryType = sent_call.args[0]
-    return query
+    return queries
 
 
 @pytest.mark.parametrize(
@@ -472,7 +537,7 @@ async def test_a_text_sent_anew_is_one_message_with_its_entities(
     media: raw.base.MessageMedia | None,
     no_webpage: bool,
 ) -> None:
-    query = await _send_anew(
+    [query] = await _sent_anew(
         client,
         deliveries=deliveries,
         items=(_item(media),),
@@ -537,14 +602,16 @@ async def test_a_mention_of_a_user_with_no_username_names_the_user_through_its_o
     items = [
         Item(
             media=medium,
-            text="Mirror",
-            entities=(mention,) if index == len(media) - 1 else (),
+            text=FormattedText.from_telegram(
+                "Mirror",
+                entities=[mention] if index == len(media) - 1 else [],
+            ),
             invert_media=False,
         )
         for index, medium in enumerate(media)
     ]
 
-    query = await _send_anew(
+    [query] = await _sent_anew(
         client,
         deliveries=deliveries,
         items=tuple(items),
@@ -659,7 +726,7 @@ async def test_media_sent_anew_keeps_its_spoiler_timer_and_video(
     media: raw.base.MessageMedia,
     sent: raw.base.InputMedia,
 ) -> None:
-    query = await _send_anew(
+    [query] = await _sent_anew(
         client,
         deliveries=deliveries,
         items=(_item(media),),
@@ -690,7 +757,7 @@ async def test_an_album_sent_anew_is_one_request_with_every_item(
 
     items = (_item(photo), _item(video, text=""))
 
-    query = await _send_anew(
+    [query] = await _sent_anew(
         client,
         deliveries=deliveries,
         items=items,
@@ -722,11 +789,487 @@ async def test_an_album_sent_anew_is_one_request_with_every_item(
                 ),
                 random_id=1,
                 message="",
-                entities=[_BOLD],
+                entities=[],
             ),
         ],
         invert_media=True,
     )
+
+
+def _follow_up(
+    message: str,
+    *,
+    random_id: int,
+    entities: list[raw.base.MessageEntity],
+) -> raw.functions.messages.SendMessage:
+    return raw.functions.messages.SendMessage(
+        peer=_TARGET,
+        message=message,
+        random_id=random_id,
+        no_webpage=True,
+        entities=entities,
+    )
+
+
+@pytest.mark.parametrize(
+    ("media", "no_webpage"),
+    [
+        pytest.param(None, True, id="plain-text"),
+        pytest.param(
+            raw.types.MessageMediaWebPage(webpage=raw.types.WebPageEmpty(id=1)),
+            False,
+            id="text-with-preview",
+        ),
+    ],
+)
+async def test_a_text_over_the_message_limit_goes_out_as_consecutive_messages_one_preview_at_most(
+    client: MagicMock,
+    deliveries: Deliveries,
+    *,
+    media: raw.base.MessageMedia | None,
+    no_webpage: bool,
+) -> None:
+    item = Item(
+        media=media,
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    queries = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(item,),
+        limits=_TWO_LINE_LIMITS,
+    )
+
+    assert queries == [
+        raw.functions.messages.SendMessage(
+            peer=_TARGET,
+            message="Mirror one",
+            random_id=0,
+            no_webpage=no_webpage,
+            invert_media=False,
+            entities=[],
+        ),
+        raw.functions.messages.SendMessage(
+            peer=_TARGET,
+            message="Mirror two",
+            random_id=1,
+            no_webpage=True,
+            invert_media=False,
+            entities=[_mention(7)],
+        ),
+    ]
+
+
+async def test_a_caption_over_its_limit_follows_its_media_as_messages(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    photo = Item(
+        media=raw.types.MessageMediaPhoto(photo=_PHOTO),
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    queries = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(photo,),
+        limits=_TWO_LINE_LIMITS,
+    )
+
+    assert queries == [
+        raw.functions.messages.SendMedia(
+            peer=_TARGET,
+            media=raw.types.InputMediaPhoto(
+                id=_INPUT_PHOTO,
+                spoiler=None,
+            ),
+            message="",
+            random_id=0,
+            invert_media=False,
+            entities=[],
+        ),
+        _follow_up(
+            "Mirror one",
+            random_id=1,
+            entities=[],
+        ),
+        _follow_up(
+            "Mirror two",
+            random_id=2,
+            entities=[_mention(7)],
+        ),
+    ]
+
+
+async def test_a_caption_over_its_limit_that_fits_one_message_follows_as_one(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    photo = Item(
+        media=raw.types.MessageMediaPhoto(photo=_PHOTO),
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    _media, follow_up = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(photo,),
+        limits=Limits(
+            caption=12,
+            message=len(_TWO_LINES.text),
+        ),
+    )
+
+    mention = _mention(7)
+    mention.offset = 11
+
+    assert follow_up == _follow_up(
+        _TWO_LINES.text,
+        random_id=1,
+        entities=[mention],
+    )
+
+
+async def test_a_caption_at_its_limit_stays_under_its_media(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    photo = Item(
+        media=raw.types.MessageMediaPhoto(photo=_PHOTO),
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    [query] = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(photo,),
+        limits=Limits(
+            caption=len(_TWO_LINES.text),
+            message=12,
+        ),
+    )
+
+    assert isinstance(query, raw.functions.messages.SendMedia)
+    assert query.message == _TWO_LINES.text
+
+
+async def test_an_album_caption_over_its_limit_follows_the_album_and_the_others_stay(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    short = Item(
+        media=raw.types.MessageMediaPhoto(photo=_PHOTO),
+        text=FormattedText(text="Mirror"),
+        invert_media=False,
+    )
+
+    long = Item(
+        media=raw.types.MessageMediaPhoto(photo=_PHOTO),
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    queries = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(short, long),
+        limits=_TWO_LINE_LIMITS,
+    )
+
+    photo = raw.types.InputMediaPhoto(
+        id=_INPUT_PHOTO,
+        spoiler=None,
+    )
+
+    assert queries == [
+        raw.functions.messages.SendMultiMedia(
+            peer=_TARGET,
+            multi_media=[
+                raw.types.InputSingleMedia(
+                    media=photo,
+                    random_id=0,
+                    message="Mirror",
+                    entities=[],
+                ),
+                raw.types.InputSingleMedia(
+                    media=photo,
+                    random_id=1,
+                    message="",
+                    entities=[],
+                ),
+            ],
+            invert_media=False,
+        ),
+        _follow_up(
+            "Mirror one",
+            random_id=2,
+            entities=[],
+        ),
+        # The mention names the user through the album's second message.
+        _follow_up(
+            "Mirror two",
+            random_id=3,
+            entities=[_mention(8)],
+        ),
+    ]
+
+
+def _answer_in_turn(
+    client: MagicMock,
+    *,
+    answers: list[Exception | None],
+) -> asyncio.Event:
+    """Answer each request with the next of `answers`, raising an error; the event is set once all are taken."""
+    all_answered = asyncio.Event()
+
+    async def answer(
+        _query: raw.functions.messages.SendMessage,
+        *,
+        sleep_threshold: int,  # noqa: ARG001
+    ) -> None:
+        error = answers.pop(0)
+        if not answers:
+            all_answered.set()
+
+        if error is not None:
+            raise error
+
+    client.invoke.side_effect = answer
+
+    return all_answered
+
+
+def _sent_texts(client: MagicMock) -> list[str]:
+    return [sent_call.args[0].message for sent_call in client.invoke.await_args_list]
+
+
+def _sent_random_ids(client: MagicMock) -> list[int | list[int]]:
+    return [sent_call.args[0].random_id for sent_call in client.invoke.await_args_list]
+
+
+async def test_a_wait_halfway_through_a_post_resumes_it_from_the_first_unsent_message(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    all_answered = _answer_in_turn(client, answers=[None, FloodWait(value=0), None])
+    item = Item(
+        media=None,
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    with capture_logs() as logs:
+        async with (
+            asyncio.timeout(1),
+            Sender.open(
+                client,
+                deliveries=deliveries,
+                limits=_TWO_LINE_LIMITS,
+            ) as sender,
+        ):
+            sender.put(_anew_post((item,)))
+
+            # A stop now would drop the post instead of waiting.
+            await all_answered.wait()
+
+    assert _sent_texts(client) == ["Mirror one", "Mirror two", "Mirror two"]
+    assert _statuses(store_file) == {-2001: {7: "sent"}}
+    assert [(log["event"], log.get("sent")) for log in logs] == [
+        ("Sender._deliver.retry", 1),
+        ("Sender._attempt.send", None),
+    ]
+
+
+async def test_a_stop_while_a_half_sent_post_waits_keeps_its_row_so_the_rest_is_never_sent(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    # Ten minutes: the stop below would time the test out if it waited them.
+    all_answered = _answer_in_turn(client, answers=[None, FloodWait(value=600)])
+    item = Item(
+        media=None,
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    with capture_logs() as logs:
+        async with (
+            asyncio.timeout(1),
+            Sender.open(
+                client,
+                deliveries=deliveries,
+                limits=_TWO_LINE_LIMITS,
+            ) as sender,
+        ):
+            sender.put(_anew_post((item,)))
+
+            await all_answered.wait()
+
+    assert _sent_texts(client) == ["Mirror one", "Mirror two"]
+    assert _statuses(store_file) == {-2001: {7: "sending"}}
+    assert [(log["event"], log["sent"]) for log in logs] == [
+        ("Sender._deliver.retry", 1),
+        ("Sender._deliver.drop_partial", 1),
+    ]
+
+
+@pytest.fixture
+def no_reconnect_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("telegram_reposter.sending._RECONNECT_SECONDS", 0)
+
+
+@pytest.mark.usefixtures("no_reconnect_wait")
+async def test_a_lost_connection_halfway_through_a_post_sends_the_rest_again_as_it_was(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    all_answered = _answer_in_turn(
+        client,
+        answers=[None, ConnectionResetError(104, "Connection reset by peer"), None],
+    )
+
+    item = Item(
+        media=None,
+        text=_TWO_LINES,
+        invert_media=False,
+    )
+
+    with capture_logs() as logs:
+        async with (
+            asyncio.timeout(1),
+            Sender.open(
+                client,
+                deliveries=deliveries,
+                limits=_TWO_LINE_LIMITS,
+            ) as sender,
+        ):
+            sender.put(_anew_post((item,)))
+
+            await all_answered.wait()
+
+    first, second, again = _sent_random_ids(client)
+
+    # Telegram answers a `random_id` it has seen with the message it made, so the second part arrives once.
+    assert again == second != first
+    assert _sent_texts(client) == ["Mirror one", "Mirror two", "Mirror two"]
+    assert _statuses(store_file) == {-2001: {7: "sent"}}
+    assert [log["event"] for log in logs] == [
+        "Sender._attempt.lost",
+        "Sender._deliver.retry",
+        "Sender._attempt.send",
+    ]
+
+
+@pytest.mark.usefixtures("no_reconnect_wait")
+async def test_a_post_whose_connection_is_lost_on_every_try_stays_sending_and_the_next_is_served(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    all_answered = _answer_in_turn(
+        client,
+        answers=[*(TimeoutError("Request timed out") for _ in range(6)), None],
+    )
+
+    with capture_logs() as logs:
+        async with (
+            asyncio.timeout(1),
+            Sender.open(
+                client,
+                deliveries=deliveries,
+                limits=_LIMITS,
+            ) as sender,
+        ):
+            sender.put(_post(7, target=-2001))
+            sender.put(_post(8, target=-2001))
+
+            await all_answered.wait()
+
+    assert _sent_random_ids(client) == [[0]] * 6 + [[1]]
+    assert _statuses(store_file) == {-2001: {7: "sending", 8: "sent"}}
+    assert [log["event"] for log in logs] == [
+        *["Sender._attempt.lost", "Sender._deliver.retry"] * 5,
+        "Sender._attempt.error",
+        "Sender._attempt.send",
+    ]
+
+
+@pytest.mark.usefixtures("no_reconnect_wait")
+async def test_a_post_whose_connection_is_lost_on_every_try_before_sending_fails_and_the_next_is_served(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    peer = raw.types.InputPeerChannel(
+        channel_id=1,
+        access_hash=0,
+    )
+
+    client.resolve_peer.side_effect = [*(TimeoutError("Request timed out") for _ in range(6)), peer, peer]
+    all_answered = _answer_in_turn(client, answers=[None])
+
+    with capture_logs() as logs:
+        async with (
+            asyncio.timeout(1),
+            Sender.open(
+                client,
+                deliveries=deliveries,
+                limits=_LIMITS,
+            ) as sender,
+        ):
+            sender.put(_post(7, target=-2001))
+            sender.put(_post(8, target=-2001))
+
+            await all_answered.wait()
+
+    assert _sent_random_ids(client) == [[0]]
+    assert _statuses(store_file) == {-2001: {7: "failed", 8: "sent"}}
+    assert [log["event"] for log in logs] == [
+        *["Sender._attempt.lost", "Sender._deliver.retry"] * 5,
+        "Sender._attempt.error",
+        "Sender._attempt.send",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failing", "statuses"),
+    [
+        pytest.param("invoke", {-2001: {7: "sending"}}, id="lost-while-sending"),
+        pytest.param("resolve_peer", {}, id="lost-before-sending"),
+    ],
+)
+async def test_a_stop_while_a_post_waits_after_a_lost_connection_keeps_its_row_only_if_it_may_have_been_sent(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+    *,
+    failing: str,
+    statuses: dict[int, dict[int, str]],
+) -> None:
+    getattr(client, failing).side_effect = [TimeoutError("Request timed out")]
+
+    with capture_logs() as logs:
+        async with Sender.open(
+            client,
+            deliveries=deliveries,
+            limits=_LIMITS,
+        ) as sender:
+            sender.put(_post(7, target=-2001))
+
+    assert _statuses(store_file) == statuses
+    assert [(log["event"], log.get("seconds")) for log in logs] == [
+        ("Sender._attempt.lost", None),
+        ("Sender._deliver.retry", 10),
+        ("Sender._deliver.drop", 10),
+    ]
 
 
 async def test_media_that_cannot_be_sent_anew_fails_and_is_logged(
@@ -748,9 +1291,147 @@ async def test_media_that_cannot_be_sent_anew_fails_and_is_logged(
     )
 
     with capture_logs() as logs:
-        async with Sender.open(client, deliveries=deliveries) as sender:
+        async with Sender.open(
+            client,
+            deliveries=deliveries,
+            limits=_LIMITS,
+        ) as sender:
             sender.put(post)
 
     assert _statuses(store_file) == {-2001: {7: "failed"}}
     assert [log["event"] for log in logs] == ["Sender._attempt.error"]
     client.invoke.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("account", "limits"),
+    [
+        pytest.param(
+            types.User(
+                id=1,
+                is_premium=True,
+            ),
+            Limits(
+                caption=4096,
+                message=8192,
+            ),
+            id="premium",
+        ),
+        pytest.param(
+            types.User(
+                id=1,
+                is_premium=False,
+            ),
+            Limits(
+                caption=1024,
+                message=4096,
+            ),
+            id="no-premium",
+        ),
+    ],
+)
+async def test_the_limits_are_the_app_config_ones_of_the_account_tier(
+    client: MagicMock,
+    *,
+    account: types.User,
+    limits: Limits,
+) -> None:
+    values = {
+        "caption_length_limit_default": 1024,
+        "caption_length_limit_premium": 4096,
+        "message_length_limit_default": 4096,
+        "message_length_limit_premium": 8192,
+    }
+
+    # Telegram sends every number of the app config as a float.
+    config = raw.types.JsonObject(
+        value=[
+            raw.types.JsonObjectValue(
+                key=key,
+                value=raw.types.JsonNumber(value=float(value)),
+            )
+            for key, value in values.items()
+        ],
+    )
+
+    client.invoke.return_value = raw.types.help.AppConfig(
+        hash=1,
+        config=config,
+    )
+
+    client.me = account
+
+    assert await read_limits(client) == limits
+
+
+@pytest.mark.parametrize(
+    ("premium", "answer", "limits", "events"),
+    [
+        pytest.param(
+            True,
+            raw.types.help.AppConfig(
+                hash=1,
+                config=raw.types.JsonObject(
+                    value=[
+                        raw.types.JsonObjectValue(
+                            key="caption_length_limit_premium",
+                            value=raw.types.JsonNumber(value=2048.0),
+                        ),
+                    ],
+                ),
+            ),
+            Limits(
+                caption=2048,
+                message=4096,
+            ),
+            ["warning read_limits.fall_back"],
+            id="message-key-missing",
+        ),
+        pytest.param(
+            True,
+            ConnectionResetError(104, "Connection reset by peer"),
+            Limits(
+                caption=4096,
+                message=4096,
+            ),
+            [
+                "error read_limits.error",
+                "warning read_limits.fall_back",
+                "warning read_limits.fall_back",
+            ],
+            id="connection-lost",
+        ),
+        pytest.param(
+            False,
+            ConnectionResetError(104, "Connection reset by peer"),
+            Limits(
+                caption=1024,
+                message=4096,
+            ),
+            [
+                "error read_limits.error",
+                "warning read_limits.fall_back",
+                "warning read_limits.fall_back",
+            ],
+            id="connection-lost-no-premium",
+        ),
+    ],
+)
+async def test_a_limit_the_app_config_lacks_is_telegram_s_default_and_logged(
+    client: MagicMock,
+    *,
+    premium: bool,
+    answer: raw.types.help.AppConfig | Exception,
+    limits: Limits,
+    events: list[str],
+) -> None:
+    client.invoke.side_effect = [answer]
+    client.me = types.User(
+        id=1,
+        is_premium=premium,
+    )
+
+    with capture_logs() as logs:
+        assert await read_limits(client) == limits
+
+    assert [f"{log['log_level']} {log['event']}" for log in logs] == events

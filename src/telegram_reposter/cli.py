@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import logging
 import os
+import random
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -17,7 +18,7 @@ from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
 from telegram_reposter.deliveries import Deliveries
 from telegram_reposter.reposting import add_reposting
-from telegram_reposter.sending import REQUEST_ERRORS, Sender
+from telegram_reposter.sending import REQUEST_ERRORS, Sender, read_limits
 from telegram_reposter.sources import resolve_routes
 
 if TYPE_CHECKING:
@@ -170,12 +171,18 @@ async def _serve(
     routes: Sequence[ResolvedRoute],
     deliveries: Deliveries,
 ) -> None:
-    async with Sender.open(client, deliveries=deliveries) as sender:
+    limits = await read_limits(client)
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=limits,
+    ) as sender:
         reposting = add_reposting(
             client,
             routes=routes,
             sender=sender,
             deliveries=deliveries,
+            chance=random.Random(),
         )
 
         _logger.info(

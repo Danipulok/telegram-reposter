@@ -2,11 +2,14 @@
 
 import re
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Self, override
+from typing import TYPE_CHECKING, Annotated, Final, Self, override
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, GetPydanticSchema, ValidationError, model_validator
+from pydantic_core import core_schema
+from pyrogram import raw
 
+from telegram_reposter.formatted import FormattedText, parsed_html
 from telegram_reposter.types import ChatIdType, FolderNameType, RouteNameType
 
 if TYPE_CHECKING:
@@ -17,13 +20,29 @@ if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
 __all__ = [
+    "PLACEHOLDER",
     "Config",
     "ConfigError",
     "Mode",
     "Route",
     "Sources",
+    "Template",
     "load_config",
 ]
+
+# A text in Telegram's HTML style, parsed once as the config loads.
+type _HtmlType = Annotated[
+    FormattedText,
+    GetPydanticSchema(
+        lambda _source, _handler: core_schema.no_info_after_validator_function(
+            parsed_html,
+            core_schema.str_schema(),
+            serialization=core_schema.simple_ser_schema("any"),
+        ),
+    ),
+]
+
+PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{(\w+)\}")
 
 
 class ConfigError(Exception):
@@ -67,6 +86,73 @@ def _valid_replacements(replacements: dict[re.Pattern[str], str]) -> dict[re.Pat
     return replacements
 
 
+class Template(_Model):
+    """The HTML a copy is wrapped in, its placeholders filled per post."""
+
+    text: _HtmlType
+    signatures: tuple[_HtmlType, ...] = ()
+    origin: _HtmlType = parsed_html("\n\n↓ from {chat}")
+    author: _HtmlType = parsed_html("<b>{name}</b>\n")
+
+    @model_validator(mode="after")
+    def _known_placeholders(self) -> Self:
+        names = _placeholders(self.text)
+        if "text" not in names:
+            msg: str = "text needs {text}, or every post would lose its own text"
+            raise ValueError(msg)
+
+        _refuse_unknown(
+            "text",
+            piece=self.text,
+            known={"text", "signature", "origin", "author"},
+        )
+
+        _refuse_unknown(
+            "origin",
+            piece=self.origin,
+            known={"chat"},
+        )
+
+        _refuse_unknown(
+            "author",
+            piece=self.author,
+            known={"name"},
+        )
+
+        for signature in self.signatures:
+            _refuse_unknown(
+                "signatures",
+                piece=signature,
+                known=set(),
+            )
+
+        if ("signature" in names) != bool(self.signatures):
+            msg = "{signature} in text and a non-empty signatures go together"
+            raise ValueError(msg)
+
+        return self
+
+
+def _placeholders(piece: FormattedText) -> set[str]:
+    return {match[1] for match in PLACEHOLDER.finditer(piece.text)}
+
+
+def _refuse_unknown(
+    key: str,
+    *,
+    piece: FormattedText,
+    known: set[str],
+) -> None:
+    if unknown := _placeholders(piece) - known:
+        msg = f"{key} has {', '.join(f'{{{name}}}' for name in sorted(unknown))}, which names nothing"
+        raise ValueError(msg)
+
+    for entity in piece.entities:
+        if isinstance(entity, raw.types.MessageEntityTextUrl) and PLACEHOLDER.search(entity.url):
+            msg = f"{key} has a placeholder in a link's address, where nothing fills it"
+            raise ValueError(msg)
+
+
 class Route(_Model):
     name: RouteNameType
     sources: Sources
@@ -82,10 +168,16 @@ class Route(_Model):
         default_factory=dict,
     )
 
+    template: Template | None = None
+
     @model_validator(mode="after")
-    def _replace_only_copies(self) -> Self:
-        if (self.replace_words or self.replace_patterns) and self.mode is Mode.FORWARD:
-            msg: str = "replace_words and replace_patterns need `mode: copy`, since a forward keeps the text as it is"
+    def _rewrite_only_copies(self) -> Self:
+        if (self.replace_words or self.replace_patterns or self.template is not None) and self.mode is Mode.FORWARD:
+            msg: str = (
+                "replace_words, replace_patterns and template need `mode: copy`,"
+                " since a forward keeps the text as it is"
+            )
+
             raise ValueError(msg)
 
         return self
