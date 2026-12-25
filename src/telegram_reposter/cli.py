@@ -95,7 +95,22 @@ def command(
         help="the YAML config; the account's session file is kept beside it",
     )
 
+    check_parser = commands.add_parser(
+        "check",
+        help="check a config without logging in, and count its routes",
+    )
+
+    check_parser.add_argument(
+        "config",
+        type=Path,
+        help="the YAML config",
+    )
+
     parsed = parser.parse_args(arguments)
+
+    if parsed.command == "check":
+        _check(parsed.config)
+        return
 
     if not environment.get(_API_ID_VARIABLE) or not environment.get(_API_HASH_VARIABLE):
         sys.exit(f"telegram-reposter: {_ENVIRONMENT_HELP}")
@@ -121,7 +136,7 @@ def command(
             )
         )
     except ConfigError as er:
-        sys.exit("\n".join(f"telegram-reposter: {line}" for line in str(er).splitlines()))
+        sys.exit(_error_lines(er))
     # Only the start lets a refusal or a lost connection out: once running, each forward catches its own.
     except REQUEST_ERRORS as er:
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
@@ -133,6 +148,20 @@ def command(
     # Ctrl+C before `pyrogram.idle` takes over the signal: at a login prompt, or while the chats are read.
     except KeyboardInterrupt:
         sys.exit(_INTERRUPTED)
+
+
+def _check(config_path: Path) -> None:
+    try:
+        config = load_config(config_path)
+    except ConfigError as er:
+        sys.exit(_error_lines(er))
+
+    count = len(config.routes)
+    sys.stdout.write(f"{config_path}: no problems, {count} {'route' if count == 1 else 'routes'}\n")
+
+
+def _error_lines(error: ConfigError) -> str:
+    return "\n".join(f"telegram-reposter: {line}" for line in str(error).splitlines())
 
 
 async def _run(
