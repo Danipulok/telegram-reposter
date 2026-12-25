@@ -1,0 +1,21 @@
+# Runs `telegram-reposter run` for `<instance>.yaml` in the `telegram-reposter` folder of your config directory.
+#  Setup: `docs/service/README.md`.
+
+[Unit]
+Description=Repost Telegram posts for %i
+Documentation=https://github.com/Danipulok/telegram-reposter
+
+[Service]
+EnvironmentFile=%h/.config/telegram-reposter/env
+# A kill at `TimeoutStopSec` skips Python's temporary file cleanup, so downloads go here and are deleted at every start and stop.
+Environment=TMPDIR=%C/telegram-reposter/%i
+CacheDirectory=telegram-reposter/%i
+ExecStartPre=find %C/telegram-reposter/%i -mindepth 1 -delete
+ExecStart=%h/.local/bin/telegram-reposter run %h/.config/telegram-reposter/%i.yaml
+ExecStopPost=find %C/telegram-reposter/%i -mindepth 1 -delete
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target
