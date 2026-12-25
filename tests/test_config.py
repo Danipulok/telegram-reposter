@@ -176,6 +176,15 @@ routes:
             id="routes-not-a-list",
         ),
         pytest.param(
+            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002]}\n"
+            "  - {name: echo, sources: {chats: [-1002, -1003]}, targets: [-1003]}\n"
+            "  - {name: none, sources: {}, targets: [-1003]}\n"
+            "  - {name: art, sources: {chats: [-1002], folders: [Art]}, targets: [-1003]}\n",
+            "Value error, a route has nothing to read when it lists no folder and every chat it lists is a target:"
+            " 'echo', 'none'",
+            id="routes-with-nothing-to-read",
+        ),
+        pytest.param(
             "",
             "Input should be a valid dictionary or instance of Config",
             id="empty-file",

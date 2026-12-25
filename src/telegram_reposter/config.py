@@ -200,6 +200,22 @@ class Config(_Model):
     # Nothing reads it: it is where the user names chat ids as YAML anchors before the routes use them.
     chats: dict[str, ChatIdType] = Field(default_factory=dict)
 
+    # `resolve_routes` finds the same after a login, together with what only Telegram knows: folders and chats left.
+    @model_validator(mode="after")
+    def _every_route_reads(self) -> Self:
+        targets = {target for route in self.routes for target in route.targets}
+        idle = [route.name for route in self.routes if not route.sources.folders and route.sources.chats <= targets]
+
+        if idle:
+            msg = (
+                "a route has nothing to read when it lists no folder and every chat it lists is a target:"
+                f" {', '.join(map(repr, idle))}"
+            )
+
+            raise ValueError(msg)
+
+        return self
+
 
 class _Loader(yaml.SafeLoader):
     """YAML that refuses a key set twice, which PyYAML would replace with the last one.
