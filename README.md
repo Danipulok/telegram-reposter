@@ -60,7 +60,16 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
 
    The template goes on after the replacements, on the first item of an album that has a caption, or the first item when none has. Spaces and line breaks at the start and the end of what it makes are dropped, as Telegram drops them. A link the template puts before `{text}` comes first in the text, so Telegram builds the link preview from it rather than from the post's own link. A post the template adds nothing to is copied as it is. A post the template cannot be sent with is copied without it: a poll, a location, a contact, a rich message, any media but a photo, a video, a file (voice messages, music and GIFs included) or a link preview. A template `{name}` it does not know, a `{name}` inside a link's address, where nothing fills it, an unclosed tag, or `{signature}` without `signatures` makes it refuse to start. A `tg://user` link is refused too, since it names a user your account may never have met; `{origin}` mentions a user through the post itself.
 
-   Each of `chats`, `folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
+   Settings many routes share are written once:
+
+   - `defaults`: route keys every route starts from, such as `defaults: {skip_tags: [ad]}`.
+   - `presets`: named sets of route keys, such as `presets: {rewrite: {mode: copy, replace_words: {'@their_channel': '@my_channel'}}}`. A route takes them with `use: [rewrite, signed]`, in that order, after `defaults`; the route's own keys come last. A preset named twice in one `use` is refused.
+   - `each`: one entry for several routes that differ only in a few keys, usually their chats. `name: hub` with `each: {anime: {...}, games: {...}}` makes the routes `hub-anime` and `hub-games`; each key's own keys go on last, after the route's.
+   - `chats`: names for chat ids, read by nothing: write `news: &news -1001234567890` there, and `*news` in a route then stands for the id.
+
+   A later layer changes an earlier one key by key inside `sources`, `template`, `replace_words` and `replace_patterns`, so a preset's `template.signatures` keeps the `template.text` of `defaults`. Any other value, a list included, replaces the earlier one whole: a route's `skip_tags: [ad]` drops a preset's `skip_tags: [promo]`. `null` takes back a mapping an earlier layer set: `template: null` sends without the preset's template. A list is emptied with `[]`, and a `null` over a list or a value is refused, so a `skip_tags: #ad` whose `#` YAML reads as a comment never drops a filter in silence. `defaults`, a preset and an `each` key may hold every route key but `name`, `use` and `each`. An error in such a route names the entry by its place in the file, the route and the layer that set the wrong key: `routes.3 (hub-games).targets.1: Input should be a valid integer, unable to parse string as an integer (set by each.games)`.
+
+   Each of `sources.chats`, `sources.folders` and `targets` is a list, so one value still goes in square brackets: `targets: [-1009876543210]`.
 
    Put a name in quotes when it looks like a number, a yes or no, or nothing (`session: "2024"`): YAML reads `2024`, `1.5`, `yes` or `null` as one of those, not as text.
 

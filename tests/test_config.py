@@ -81,6 +81,7 @@ routes:
                     "template": None,
                 },
             ],
+            "chats": {},
         }
     )
 
@@ -165,6 +166,16 @@ routes:
             id="second-route-without-its-dash",
         ),
         pytest.param(
+            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002]}\n  -\n",
+            "routes.2: Input should be a valid dictionary or instance of Route",
+            id="stray-dash",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  name: news\n  sources: {chats: [-1001]}\n  targets: [-1002]\n",
+            "routes: Input should be a valid tuple",
+            id="routes-not-a-list",
+        ),
+        pytest.param(
             "",
             "Input should be a valid dictionary or instance of Config",
             id="empty-file",
@@ -216,6 +227,18 @@ def test_a_config_not_in_utf8_is_refused(tmp_path: Path) -> None:
 def test_the_example_config_loads() -> None:
     config = load_config(_EXAMPLE)
 
+    rewritten = {
+        "mode": "copy",
+        "initial_posts": 0,
+        "skip_tags": frozenset({"ad", "promo"}),
+        "skip_patterns": (),
+        "skip_link_patterns": (),
+        "only_patterns": (),
+        "replace_words": {"@art_source": "@my_art"},
+        "replace_patterns": {re.compile(r"(?m)^Source: .*\n?"): ""},
+        "template": None,
+    }
+
     assert config.model_dump() == {
         "session": "main",
         "routes": (
@@ -234,17 +257,11 @@ def test_the_example_config_loads() -> None:
                 "template": None,
             },
             {
+                **rewritten,
                 "name": "art",
                 "sources": {"chats": frozenset(), "folders": frozenset({"Art"})},
                 "targets": (-1009876543212,),
-                "mode": "copy",
                 "initial_posts": 3,
-                "skip_tags": frozenset(),
-                "skip_patterns": (),
-                "skip_link_patterns": (),
-                "only_patterns": (),
-                "replace_words": {"@art_source": "@my_art"},
-                "replace_patterns": {re.compile(r"(?m)^Source: .*\n?"): ""},
                 "template": {
                     "text": _html("{text}\n\n{signature}{origin}"),
                     "signatures": (_html("<b>My Art</b>"), _html("<b>My Art</b>, <i>every day</i>")),
@@ -252,7 +269,31 @@ def test_the_example_config_loads() -> None:
                     "author": _html("<b>{name}</b>\n"),
                 },
             },
+            {
+                **rewritten,
+                "name": "hub-anime",
+                "sources": {"chats": frozenset({-1001234567892}), "folders": frozenset()},
+                "targets": (-1009876543213,),
+            },
+            {
+                **rewritten,
+                "name": "hub-games",
+                "sources": {"chats": frozenset({-1001234567893}), "folders": frozenset()},
+                "targets": (-1009876543214,),
+                "skip_tags": frozenset({"ad"}),
+            },
         ),
+        "chats": {
+            "news": -1001234567890,
+            "news_mirror": -1001234567891,
+            "news_feed": -1009876543210,
+            "news_backup": -1009876543211,
+            "art_feed": -1009876543212,
+            "anime": -1001234567892,
+            "anime_feed": -1009876543213,
+            "games": -1001234567893,
+            "games_feed": -1009876543214,
+        },
     }
 
 
@@ -336,3 +377,354 @@ def test_a_wrong_template_is_refused(
         load_config(path)
 
     assert str(raised.value) == f"{path}: {error}"
+
+
+def test_a_route_stacks_defaults_and_presets_in_order(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="""
+session: main
+defaults:
+  mode: copy
+  skip_tags: [ad]
+  sources: {folders: [Art]}
+presets:
+  first:
+    skip_tags: [promo]
+    replace_words: {x: y}
+    template: {text: "{text}{signature}", signatures: [A]}
+  second:
+    template: {signatures: [B]}
+routes:
+  - name: art
+    use: [first, second]
+    sources: {chats: [-1001]}
+    targets: [-1002]
+    replace_words: {a: b}
+""",
+    )
+
+    config = load_config(path)
+
+    # A template's entities have no JSON form, so this dump stays in Python.
+    assert config.model_dump()["routes"] == (
+        {
+            "name": "art",
+            "sources": {"chats": frozenset({-1001}), "folders": frozenset({"Art"})},
+            "targets": (-1002,),
+            "mode": "copy",
+            "initial_posts": 0,
+            "skip_tags": frozenset({"promo"}),
+            "skip_patterns": (),
+            "skip_link_patterns": (),
+            "only_patterns": (),
+            "replace_words": {"x": "y", "a": "b"},
+            "replace_patterns": {},
+            "template": {
+                "text": _html("{text}{signature}"),
+                "signatures": (_html("B"),),
+                "origin": _html("\n\n↓ from {chat}"),
+                "author": _html("<b>{name}</b>\n"),
+            },
+        },
+    )
+
+
+def test_a_null_takes_back_what_an_earlier_layer_set(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="""
+session: main
+presets:
+  signed:
+    mode: copy
+    template: {text: "{text}!"}
+    replace_words: {a: b}
+    sources: {folders: [Art]}
+routes:
+  - name: art
+    use: [signed]
+    template: null
+    replace_words: null
+    sources: {folders: [], chats: [-1001]}
+    targets: [-1002]
+""",
+    )
+
+    config = load_config(path)
+
+    assert config.model_dump(mode="json")["routes"] == snapshot(
+        [
+            {
+                "name": "art",
+                "sources": {"chats": [-1001], "folders": []},
+                "targets": [-1002],
+                "mode": "copy",
+                "initial_posts": 0,
+                "skip_tags": [],
+                "skip_patterns": [],
+                "skip_link_patterns": [],
+                "only_patterns": [],
+                "replace_words": {},
+                "replace_patterns": {},
+                "template": None,
+            }
+        ]
+    )
+
+
+def test_a_route_adding_to_a_preset_mapping_leaves_other_routes_alone(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="""
+session: main
+presets:
+  p: {mode: copy, replace_words: {a: b}}
+routes:
+  - {name: one, use: [p], sources: {chats: [-1001]}, targets: [-1002], replace_words: {c: d}}
+  - {name: two, use: [p], sources: {chats: [-1001]}, targets: [-1002]}
+""",
+    )
+
+    config = load_config(path)
+
+    assert {route.name: route.model_dump(mode="json")["replace_words"] for route in config.routes} == snapshot(
+        {"one": {"a": "b", "c": "d"}, "two": {"a": "b"}}
+    )
+
+
+def test_a_family_makes_one_route_per_key(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="""
+session: main
+routes:
+  - name: hub
+    skip_tags: [ad]
+    targets: [-1009]
+    each:
+      anime:
+        sources: {chats: [-1001]}
+      games:
+        sources: {chats: [-1002]}
+        targets: [-1010]
+        skip_tags: []
+""",
+    )
+
+    config = load_config(path)
+
+    assert config.model_dump(mode="json")["routes"] == snapshot(
+        [
+            {
+                "name": "hub-anime",
+                "sources": {"chats": [-1001], "folders": []},
+                "targets": [-1009],
+                "mode": "forward",
+                "initial_posts": 0,
+                "skip_tags": ["ad"],
+                "skip_patterns": [],
+                "skip_link_patterns": [],
+                "only_patterns": [],
+                "replace_words": {},
+                "replace_patterns": {},
+                "template": None,
+            },
+            {
+                "name": "hub-games",
+                "sources": {"chats": [-1002], "folders": []},
+                "targets": [-1010],
+                "mode": "forward",
+                "initial_posts": 0,
+                "skip_tags": [],
+                "skip_patterns": [],
+                "skip_link_patterns": [],
+                "only_patterns": [],
+                "replace_words": {},
+                "replace_patterns": {},
+                "template": None,
+            },
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "error"),
+    [
+        pytest.param(
+            "session: main\nroutes:\n  - {name: news, use: [missing], sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1.use: no preset is named missing",
+            id="unknown-preset",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {}}\nroutes:\n"
+            "  - {name: news, use: p, sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1.use: should be a list of preset names",
+            id="use-not-a-list",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {colour: red}}\nroutes: []\n",
+            "presets.p.colour: no route has this key",
+            id="unknown-key-in-a-preset",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {name: x}}\ndefaults: {each: {a: {}}}\nroutes: []\n",
+            "defaults.each: only a route can set this key\n{path}: presets.p.name: only a route can set this key",
+            id="route-only-keys-in-layers",
+        ),
+        pytest.param(
+            "session: main\ndefaults: [mode]\npresets: [p]\nroutes: []\n",
+            "defaults: should be a mapping of route keys\n"
+            "{path}: presets: should be a mapping of preset names to route keys",
+            id="layers-not-mappings",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  - {name: hub, targets: [-1002], each: {}}\n",
+            "routes.1.each: should be a mapping of names to what each of their routes sets",
+            id="empty-family",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  - {name: hub, targets: [-1002], each: {a: {colour: red}}}\n",
+            "routes.1.each.a.colour: no route has this key",
+            id="unknown-key-in-a-family-member",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {initial_posts: -1}}\nroutes:\n"
+            "  - {name: news, use: [p], sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1 (news).initial_posts: Input should be greater than or equal to 0 (set by preset p)",
+            id="bad-value-from-a-preset",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {template: {text: '{text}'}}}\nroutes:\n"
+            "  - {name: news, use: [p], sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1 (news): Value error, replace_words, replace_patterns and template need `mode: copy`,"
+            " since a forward keeps the text as it is (merged from preset p, the route)",
+            id="whole-route-error-names-every-layer",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: hub, targets: [-1009], each: {a: {sources: {chats: [-1001]}}, b: {sources: {chats: [x]}}}}\n"
+            "  - {name: news, sources: {chats: [-1003]}, targets: [news]}\n",
+            "routes.1 (hub-b).sources.chats.1: Input should be a valid integer, unable to parse string as an integer"
+            " (set by each.b)\n"
+            "{path}: routes.2.targets.1: Input should be a valid integer, unable to parse string as an integer",
+            id="errors-count-entries-of-the-file",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {mode: forward}\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], skip_tags: null}\n",
+            "routes.1 (news).skip_tags: Input should be a valid frozenset (set by the route)",
+            id="null-with-nothing-before-it",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {skip_tags: [ad]}\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], skip_tags: null}\n",
+            "routes.1 (news).skip_tags: null takes back only a mapping; the route sets it, write [] to empty a list",
+            id="null-over-an-earlier-list",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {template: []}}\nroutes:\n"
+            "  - {name: news, use: [p], sources: {chats: [-1001]}, targets: [-1002], template: null}\n",
+            "routes.1 (news).template: null takes back only a mapping; the route sets it, write [] to empty a list",
+            id="null-over-a-key-that-takes-null",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {sources: {chats: [-1001]}}\nroutes:\n"
+            "  - {name: news, sources: {chats: null}, targets: [-1002]}\n",
+            "routes.1 (news).sources.chats: null takes back only a mapping;"
+            " the route sets it, write [] to empty a list",
+            id="null-over-a-list-inside-a-mapping",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {skip_tags: [ad]}\nroutes:\n"
+            "  - {name: hub, sources: {chats: [-1001]}, targets: [-1002], each: {a: {}, b: {skip_tags: null}}}\n",
+            "routes.1 (hub-b).skip_tags: null takes back only a mapping; each.b sets it, write [] to empty a list",
+            id="null-in-a-family-member",
+        ),
+        pytest.param(
+            "session: main\npresets: {a: {skip_tags: [ad]}, b: {skip_tags: [promo]}}\nroutes:\n"
+            "  - {name: news, use: [a, b, a], sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1.use: names the preset a twice",
+            id="use-naming-a-preset-twice",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  - {name: news, use: [x, x], sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1.use: no preset is named x\n{path}: routes.1.use: names the preset x twice",
+            id="use-naming-an-unknown-preset-twice",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {sources: &a {chats: *a}}\nroutes:\n"
+            "  - {name: news, sources: &b {chats: *b}, targets: [-1002]}\n",
+            "a YAML anchor is used inside the mapping it names",
+            id="anchor-inside-itself",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {mode: copy, template: {text: '{text}'}}\n"
+            "presets: {p: {template: {signatures: [A]}}}\nroutes:\n"
+            "  - {name: news, use: [p], sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1 (news).template: Value error, {signature} in text and a non-empty signatures go together"
+            " (merged from defaults, preset p)",
+            id="mapping-error-names-every-layer-inside-it",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {mode: copy, template: {text: '{text}{signature}', signatures: [A]}}}\n"
+            "routes:\n  - {name: news, use: [p], sources: {chats: [-1001]}, targets: [-1002],"
+            " template: {text: '{text}'}}\n",
+            "routes.1 (news).template: Value error, {signature} in text and a non-empty signatures go together"
+            " (merged from preset p, the route)",
+            id="override-inside-a-preset-mapping",
+        ),
+        pytest.param(
+            "session: main\npresets: {a: {}, b: {}}\ncommon: &common [a]\nroutes:\n"
+            "  - {name: news, use: [*common, b], sources: {chats: [-1001]}, targets: [-1002]}\n",
+            "routes.1.use: should be a list of preset names",
+            id="use-holding-a-list",
+        ),
+        pytest.param(
+            "session: main\npresets: {p: {mode: copy, template: {text: '{text}'}}}\nroutes:\n"
+            "  - {name: news, use: [p], sources: {chats: [-1001]}, targets: [-1002], template: {text: plain}}\n",
+            "routes.1 (news).template: Value error, text needs {text}, or every post would lose its own text"
+            " (set by the route)",
+            id="route-rewriting-every-key-of-a-preset-mapping",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {mode: copy, template: {text: '{text}'}}\n"
+            "presets: {p: {template: {signatures: [A]}}}\nroutes:\n"
+            "  - {name: hub, use: [p], sources: {chats: [-1001]}, targets: [-1002], template: [],"
+            " each: {a: {template: {text: 5}}}}\n",
+            "routes.1 (hub-a).template.text: Input should be a valid string (set by each.a)",
+            id="mapping-replaced-then-set-again",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {sources: {chats: [-1001]}}\nroutes:\n"
+            "  - {name: news, targets: [-1002], sources: null}\n",
+            "routes.1 (news).sources: Field required",
+            id="mapping-taken-back-names-no-layer",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  - {targets: [-1002], sources: {chats: [-1001]}, each: {a: {}}}\n",
+            "routes.1.name: Field required",
+            id="family-without-a-name",
+        ),
+        pytest.param(
+            "session: main\ndefaults: {skip_tags: [ad]}\nroutes:\n  - {name: news, sources: {chats: [-1001]}}\n",
+            "routes.1 (news).targets: Field required",
+            id="key-no-layer-set",
+        ),
+    ],
+)
+def test_a_wrong_layer_is_refused_naming_where_it_is(
+    tmp_path: Path,
+    *,
+    text: str,
+    error: str,
+) -> None:
+    path = _write(
+        tmp_path,
+        text=text,
+    )
+
+    with pytest.raises(ConfigError) as raised:
+        load_config(path)
+
+    assert str(raised.value) == f"{path}: {error}".replace("{path}", str(path))
