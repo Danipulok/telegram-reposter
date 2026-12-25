@@ -47,14 +47,19 @@ jobs:
       - run: just typecheck
 
   test:
-    name: Test Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    # The Ubuntu jobs keep the names the `main` ruleset requires.
+    name: Test Python ${{ matrix.python-version }}${{ matrix.system.suffix }}
+    runs-on: ${{ matrix.system.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         # Canonical: `requires-python` and the classifiers in `pyproject.toml`, keep in sync.
         python-version: ["3.14", "3.15"]
+        system:
+          - { runner: ubuntu-latest, suffix: "" }
+          - { runner: macos-latest, suffix: " on macOS" }
+          - { runner: windows-latest, suffix: " on Windows" }
 
     env:
       UV_PYTHON: ${{ matrix.python-version }}

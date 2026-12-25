@@ -1,5 +1,10 @@
 set shell := ["bash", "-uc"]
 
+# On Windows `just` runs the first `bash` on `PATH`, which can be `System32\bash.exe`, the
+#  WSL launcher; `sh` comes only with Git for Windows:
+#  https://github.com/casey/just/blob/debd90f78f42da6b74bfd405435ed4c9fe5d84dd/src/command_ext.rs#L51-L97
+set windows-shell := ["sh", "-uc"]
+
 export UV_NO_SYNC := if env("CI", "") != "" { "true" } else { "false" }
 export UV_LOCKED := if env("CI", "") != "" { "true" } else { "false" }
 
