@@ -55,7 +55,9 @@ dev = [
 ]
 lint = [
     "codespell>=2.4.3",
+    "pymarkdownlnt>=0.9.43",
     "ruff>=0.17.4",
+    "zizmor>=1.33.1",
 ]
 typecheck = [
     "mypy>=2.4.1",
@@ -141,3 +143,7 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 addopts = ["--strict-markers"]
+
+# A paragraph is one line, so line length means nothing here.
+[tool.pymarkdown]
+plugins.md013.enabled = false

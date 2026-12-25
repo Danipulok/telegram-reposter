@@ -22,7 +22,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
 
 ## Set up
 
-1. Register an app at https://my.telegram.org/apps and note its `api_id` and `api_hash`.
+1. Register an app at <https://my.telegram.org/apps> and note its `api_id` and `api_hash`.
 2. Put them in the environment; every start needs them, not only the first. If Telegram answers `The api_id/api_hash combination is invalid`, copy the two values again and start again:
 
    ```sh
@@ -48,7 +48,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    - `skip_link_patterns`: the same, searched in the address of each link of the post, the ones shown as text included. The links of the buttons under a post are not searched.
    - `only_patterns`: the same, but the route sends only a post whose text or caption one of them finds.
    - `replace_words`: words to change in each copy, written as `old: new`, such as `replace_words: {'@their_channel': '@my_channel'}`. Each word is found as written, capital letters included.
-   - `replace_patterns`: the same with regular expressions, `pattern: replacement`; the replacement may name a group of the pattern, as `\1` or `\g<name>`, and an empty one removes what the pattern finds: `replace_patterns: {'(?m)^Source: .*\n?': ''}` removes each line starting with `Source: `.
+   - `replace_patterns`: the same with regular expressions, `pattern: replacement`; the replacement may name a group of the pattern, as `\1` or `\g<name>`, and an empty one removes what the pattern finds: `replace_patterns: {'(?m)^Source: .*\n?': ''}` removes each line starting with `Source:` and a space.
    - `template`: what each copy looks like around its own text, in [Telegram's HTML](https://core.telegram.org/bots/api#html-style) (`<b>`, `<i>`, `<a href="...">` and the rest); a spoiler is written `<tg-spoiler>`, since `<span class="tg-spoiler">` is not supported, and it or a mistyped tag is dropped with its formatting. Write a template holding `\n` in double quotes, since YAML keeps `\n` as two characters in single ones. `template.text` must hold `{text}`, the post's own text with its formatting, and may hold `{signature}`, `{origin}` and `{author}`:
      - `{signature}`: one of `template.signatures`, picked at random for each copy, so two targets may get different ones, such as `signatures: ['<b>My channel</b>', '<i>My channel</i>, every day']`.
      - `{origin}`: for a post forwarded into the chat, where it came from, written as `template.origin`, `"\n\n↓ from {chat}"` by default; `{chat}` is the channel, linked to its post, or the user, mentioned, or the name of a group or a hidden user. A post that was not forwarded gets nothing.
@@ -75,7 +75,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
 
    A chat is never both read and sent to: a source chat that is also a target of any route is skipped. Two routes reading one chat and sharing a target send it the post once, the way the first listed route that does not leave it out sends it (forward or copy). The automatic forward Telegram makes of a channel post into its discussion group is not sent: read the channel itself for its posts.
 
-   A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at https://web.telegram.org/a/ and the id is the part of the address after `#`. Copy it without the `#`: in YAML a `#` starts a comment, so the config fails to load.
+   A chat id is the number Telegram gives the chat, such as `-1001234567890` for a channel. Open the chat at <https://web.telegram.org/a/> and the id is the part of the address after `#`. Copy it without the `#`: in YAML a `#` starts a comment, so the config fails to load.
 
    Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with makes it refuse to start; a target it cannot post to logs `Sender._attempt.error` at the first post. A route left with no chat to read, because its chats are all targets or its folders hold only targets or chats the account left, makes it refuse to start too.
 
@@ -120,6 +120,8 @@ just ci
 `just schema` writes `schema/config.schema.json` again after a change to the config's keys; the tests fail while it is out of date.
 
 `just bench` measures how long the reposter's own code takes over one new post, without the network. On every pull request [CodSpeed](https://codspeed.io) runs the same measurements and reports how much faster or slower it got.
+
+`just links` checks every link in the Markdown files; it needs [`lychee`](https://github.com/lycheeverse/lychee#installation).
 
 ## License
 
