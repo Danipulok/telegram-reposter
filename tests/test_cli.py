@@ -393,7 +393,7 @@ def test_main_reads_the_arguments_and_the_environment(
         *(
             pytest.param(
                 error(),
-                f"telegram-reposter: {{tmp_path}}/account.session: Telegram ended this login ({error.ID});"
+                f"telegram-reposter: {{session_file}}: Telegram ended this login ({error.ID});"
                 " delete it to log in again",
                 id=f"login-ended-{error.ID}",
             )
@@ -447,7 +447,7 @@ def test_a_failed_start_prints_one_message(
             environment=_ENVIRONMENT,
         )
 
-    assert raised.value.code == message.replace("{tmp_path}", str(tmp_path))
+    assert raised.value.code == message.replace("{session_file}", str(tmp_path / "account.session"))
 
 
 def test_a_chat_the_account_has_none_with_stops_the_start_with_one_message(
