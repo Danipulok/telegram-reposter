@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -9,7 +10,14 @@ from unittest.mock import MagicMock
 import pytest
 from inline_snapshot import snapshot
 from pyrogram import raw, types
-from pyrogram.errors import BadMsgNotification, ChatWriteForbidden, FloodPremiumWait, FloodWait, SlowmodeWait
+from pyrogram.errors import (
+    BadMsgNotification,
+    ChatWriteForbidden,
+    FileReferenceExpired,
+    FloodPremiumWait,
+    FloodWait,
+    SlowmodeWait,
+)
 from structlog.testing import capture_logs
 
 from telegram_reposter.config import Mode, Route, Sources
@@ -20,6 +28,8 @@ from telegram_reposter.sending import Limits, Post, Sender, read_limits
 from telegram_reposter.types import ChatIdType
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pyrogram.errors.rpc_error import RPCError
 
 type _AnewQueryType = (
@@ -73,9 +83,38 @@ _INPUT_PHOTO: Final[raw.types.InputPhoto] = raw.types.InputPhoto(
     file_reference=b"photo",
 )
 
+_UPLOADED_PHOTO: Final[raw.types.Photo] = raw.types.Photo(
+    id=31,
+    access_hash=32,
+    file_reference=b"uploaded photo",
+    date=0,
+    sizes=[],
+    dc_id=2,
+)
+
+_UPLOADED_VIDEO: Final[raw.types.Document] = raw.types.Document(
+    id=41,
+    access_hash=42,
+    file_reference=b"uploaded video",
+    date=0,
+    mime_type="video/mp4",
+    size=1,
+    dc_id=2,
+    attributes=[],
+)
+
 _BOLD: Final[raw.types.MessageEntityBold] = raw.types.MessageEntityBold(
     offset=0,
     length=6,
+)
+
+_CLIP_ATTRIBUTES: Final[tuple[raw.base.DocumentAttribute, ...]] = (
+    raw.types.DocumentAttributeVideo(
+        duration=1,
+        w=1,
+        h=1,
+    ),
+    raw.types.DocumentAttributeFilename(file_name="clip.mp4"),
 )
 
 _TARGET: Final[raw.types.InputPeerChannel] = raw.types.InputPeerChannel(
@@ -486,12 +525,16 @@ def _item(
     )
 
 
-def _anew_post(anew: tuple[Item, ...]) -> Post:
+def _anew_post(
+    anew: tuple[Item, ...],
+    *,
+    route: Route = _COPY,
+) -> Post:
     return Post(
         chat_id=_SOURCE_ID,
         message_ids=tuple(range(7, 7 + len(anew))),
         target=-2001,
-        route=_COPY,
+        route=route,
         anew=anew,
     )
 
@@ -1435,3 +1478,614 @@ async def test_a_limit_the_app_config_lacks_is_telegram_s_default_and_logged(
         assert await read_limits(client) == limits
 
     assert [f"{log['log_level']} {log['event']}" for log in logs] == events
+
+
+class _Telegram:
+    """Downloads into the directory it is handed, uploads, and answers each upload or send with the next of `errors`."""
+
+    def __init__(
+        self,
+        client: MagicMock,
+        *,
+        errors: list[Exception | None],
+        download_error: Exception | None = None,
+    ) -> None:
+        self._directories: list[Path] = []
+        self._downloaded: list[int] = []
+        self._all_answered = asyncio.Event()
+        self._errors = errors
+        self._download_error = download_error
+
+        client.download_media.side_effect = self.download
+        client.save_file.side_effect = self._save
+        client.invoke.side_effect = self.answer
+
+    @property
+    def directories(self) -> Sequence[Path]:
+        """The directory of each download, in order."""
+        return self._directories
+
+    @property
+    def downloaded(self) -> Sequence[int]:
+        """The id of each message downloaded, in order."""
+        return self._downloaded
+
+    @property
+    def all_answered(self) -> asyncio.Event:
+        """Set once every error is taken."""
+        return self._all_answered
+
+    async def download(
+        self,
+        message: types.Message,
+        *,
+        file_name: str,
+    ) -> str:
+        # The sender's own name may hold a character Windows refuses.
+        assert Path(file_name).name == "file"
+
+        path: Path = Path(file_name).with_name(f"{message.id}.bin")
+        await asyncio.to_thread(path.write_bytes, b"file")
+
+        self._directories.append(path.parent)
+        self._downloaded.append(message.id)
+
+        if self._download_error is not None:
+            raise self._download_error
+
+        return str(path)
+
+    async def _save(self, path: str) -> raw.types.InputFile:
+        return raw.types.InputFile(
+            id=int(Path(path).stem),
+            parts=1,
+            name=Path(path).name,
+            md5_checksum="",
+        )
+
+    async def answer(
+        self,
+        query: raw.functions.messages.UploadMedia | _AnewQueryType,
+        *,
+        sleep_threshold: int,  # noqa: ARG002
+    ) -> raw.base.MessageMedia | None:
+        error = self._errors.pop(0) if self._errors else None
+        if not self._errors:
+            self._all_answered.set()
+
+        if error is not None:
+            raise error
+
+        if not isinstance(query, raw.functions.messages.UploadMedia):
+            return None
+
+        if isinstance(query.media, raw.types.InputMediaUploadedPhoto):
+            return raw.types.MessageMediaPhoto(photo=_UPLOADED_PHOTO)
+
+        return raw.types.MessageMediaDocument(document=_UPLOADED_VIDEO)
+
+
+def _protected_album() -> tuple[Item, ...]:
+    """A photo with a caption and a video, from a chat that restricts forwarding."""
+    return (
+        Item(
+            media=raw.types.MessageMediaPhoto(
+                photo=_PHOTO,
+                spoiler=True,
+            ),
+            text=FormattedText(text="Mirror"),
+            invert_media=False,
+            download_from=types.Message(id=7),
+        ),
+        Item(
+            media=raw.types.MessageMediaDocument(
+                document=raw.types.Document(
+                    id=21,
+                    access_hash=22,
+                    file_reference=b"video",
+                    date=0,
+                    mime_type="video/mp4",
+                    size=1,
+                    dc_id=2,
+                    attributes=list(_CLIP_ATTRIBUTES),
+                ),
+            ),
+            text=FormattedText(text=""),
+            invert_media=False,
+            download_from=types.Message(id=8),
+        ),
+    )
+
+
+async def test_a_protected_album_is_uploaded_again_and_sent_as_a_copy_leaving_no_file(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+
+    with capture_logs() as logs:
+        async with Sender.open(
+            client,
+            deliveries=deliveries,
+            limits=_LIMITS,
+        ) as sender:
+            sender.put(_anew_post(_protected_album(), route=_NEWS))
+
+    queries = [sent_call.args[0] for sent_call in client.invoke.await_args_list]
+
+    assert queries == [
+        raw.functions.messages.UploadMedia(
+            peer=_TARGET,
+            media=raw.types.InputMediaUploadedPhoto(
+                file=raw.types.InputFile(
+                    id=7,
+                    parts=1,
+                    name="7.bin",
+                    md5_checksum="",
+                ),
+            ),
+        ),
+        raw.functions.messages.UploadMedia(
+            peer=_TARGET,
+            media=raw.types.InputMediaUploadedDocument(
+                file=raw.types.InputFile(
+                    id=8,
+                    parts=1,
+                    name="8.bin",
+                    md5_checksum="",
+                ),
+                mime_type="video/mp4",
+                attributes=list(_CLIP_ATTRIBUTES),
+                nosound_video=True,
+                force_file=False,
+            ),
+        ),
+        raw.functions.messages.SendMultiMedia(
+            peer=_TARGET,
+            multi_media=[
+                raw.types.InputSingleMedia(
+                    media=raw.types.InputMediaPhoto(
+                        id=raw.types.InputPhoto(
+                            id=31,
+                            access_hash=32,
+                            file_reference=b"uploaded photo",
+                        ),
+                        spoiler=True,
+                    ),
+                    random_id=0,
+                    message="Mirror",
+                    entities=[],
+                ),
+                raw.types.InputSingleMedia(
+                    media=raw.types.InputMediaDocument(
+                        id=raw.types.InputDocument(
+                            id=41,
+                            access_hash=42,
+                            file_reference=b"uploaded video",
+                        ),
+                    ),
+                    random_id=1,
+                    message="",
+                    entities=[],
+                ),
+            ],
+            invert_media=False,
+        ),
+    ]
+
+    assert _statuses(store_file) == {-2001: {7: "sent", 8: "sent"}}
+    assert [directory.exists() for directory in telegram.directories] == [False, False]
+
+    # A forwarding route copies a protected chat's posts, and says so.
+    assert [(log["event"], log["mode"]) for log in logs] == [("Sender._attempt.send", Mode.COPY)]
+
+
+@pytest.mark.parametrize(
+    ("download_error", "upload_error"),
+    [
+        pytest.param(ChatWriteForbidden(), None, id="download"),
+        pytest.param(None, ChatWriteForbidden(), id="upload"),
+    ],
+)
+async def test_a_protected_post_whose_file_cannot_move_fails_sends_nothing_and_leaves_no_file(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+    *,
+    download_error: Exception | None,
+    upload_error: Exception | None,
+) -> None:
+    telegram = _Telegram(
+        client,
+        errors=[upload_error],
+        download_error=download_error,
+    )
+
+    queries = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=_protected_album()[:1],
+    )
+
+    assert not any(isinstance(query, raw.functions.messages.SendMedia) for query in queries)
+    assert _statuses(store_file) == {-2001: {7: "failed"}}
+    assert [directory.exists() for directory in telegram.directories] == [False]
+
+
+def _expire_first_download(
+    client: MagicMock,
+    *,
+    telegram: _Telegram,
+) -> None:
+    """Make the first download refuse its file reference as expired, and the later ones go through `telegram`."""
+    expired = [FileReferenceExpired()]
+
+    async def download(
+        message: types.Message,
+        *,
+        file_name: str,
+    ) -> str:
+        if expired:
+            raise expired.pop()
+
+        return await telegram.download(message, file_name=file_name)
+
+    client.download_media.side_effect = download
+
+
+def _read_again(media: raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument) -> types.Message:
+    """A queued message as read again from its chat, holding `media`, under id 9 so a download shows which it read."""
+    return types.Message(
+        id=9,
+        raw=raw.types.Message(
+            id=7,
+            peer_id=raw.types.PeerChannel(channel_id=1),
+            date=0,
+            message="",
+            media=media,
+        ),
+    )
+
+
+async def test_a_protected_file_whose_reference_expired_in_the_queue_is_downloaded_from_its_message_read_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+    _expire_first_download(client, telegram=telegram)
+
+    client.get_messages.return_value = _read_again(raw.types.MessageMediaPhoto(photo=_PHOTO))
+
+    await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=_protected_album()[:1],
+    )
+
+    client.get_messages.assert_awaited_once_with(
+        chat_id=_SOURCE_ID,
+        message_ids=7,
+    )
+
+    assert telegram.downloaded == [9]
+    assert _statuses(store_file) == {-2001: {7: "sent"}}
+
+
+async def test_a_protected_file_whose_reference_expired_after_its_message_was_deleted_fails(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+    _expire_first_download(client, telegram=telegram)
+
+    client.get_messages.return_value = types.Message(
+        id=7,
+        empty=True,
+    )
+
+    await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=_protected_album()[:1],
+    )
+
+    assert telegram.downloaded == []
+    assert _statuses(store_file) == {-2001: {7: "failed"}}
+
+
+@pytest.mark.parametrize(
+    ("position", "swapped"),
+    [
+        pytest.param(
+            0,
+            raw.types.MessageMediaPhoto(
+                photo=raw.types.Photo(
+                    id=13,
+                    access_hash=14,
+                    file_reference=b"swapped",
+                    date=0,
+                    sizes=[],
+                    dc_id=2,
+                ),
+            ),
+            id="photo",
+        ),
+        pytest.param(
+            1,
+            raw.types.MessageMediaDocument(
+                document=raw.types.Document(
+                    id=23,
+                    access_hash=24,
+                    file_reference=b"swapped",
+                    date=0,
+                    mime_type="video/mp4",
+                    size=1,
+                    dc_id=2,
+                    attributes=list(_CLIP_ATTRIBUTES),
+                ),
+            ),
+            id="video",
+        ),
+    ],
+)
+async def test_a_protected_file_whose_reference_expired_after_an_edit_swapped_it_fails(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+    *,
+    position: int,
+    swapped: raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+    _expire_first_download(client, telegram=telegram)
+
+    client.get_messages.return_value = _read_again(swapped)
+
+    await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=_protected_album()[position : position + 1],
+    )
+
+    assert telegram.downloaded == []
+    assert _statuses(store_file) == {-2001: {7: "failed"}}
+
+
+async def test_a_wait_on_the_second_upload_of_an_album_uploads_only_that_one_again_and_sends_once(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    telegram = _Telegram(client, errors=[None, FloodWait(value=0), None, None])
+
+    async with (
+        asyncio.timeout(1),
+        Sender.open(
+            client,
+            deliveries=deliveries,
+            limits=_LIMITS,
+        ) as sender,
+    ):
+        sender.put(_anew_post(_protected_album()))
+
+        # A stop now would drop the post instead of waiting.
+        await telegram.all_answered.wait()
+
+    queries = [sent_call.args[0] for sent_call in client.invoke.await_args_list]
+    assert [type(query).__name__ for query in queries] == [
+        "UploadMedia",
+        "UploadMedia",
+        "UploadMedia",
+        "SendMultiMedia",
+    ]
+
+    assert telegram.downloaded == [7, 8, 8]
+    assert _statuses(store_file) == {-2001: {7: "sent", 8: "sent"}}
+
+
+def _upload_of(
+    mime_type: str,
+    *,
+    attributes: list[raw.base.DocumentAttribute],
+    nosound_video: bool,
+    force_file: bool,
+) -> raw.types.InputMediaUploadedDocument:
+    """The upload of message 7's file, as a document of `mime_type` with `attributes`."""
+    return raw.types.InputMediaUploadedDocument(
+        file=raw.types.InputFile(
+            id=7,
+            parts=1,
+            name="7.bin",
+            md5_checksum="",
+        ),
+        mime_type=mime_type,
+        attributes=attributes,
+        nosound_video=nosound_video,
+        force_file=force_file,
+    )
+
+
+@pytest.mark.parametrize(
+    "upload",
+    [
+        pytest.param(
+            _upload_of(
+                "text/plain",
+                attributes=[raw.types.DocumentAttributeFilename(file_name="report.txt")],
+                nosound_video=True,
+                force_file=True,
+            ),
+            id="file",
+        ),
+        pytest.param(
+            _upload_of(
+                "audio/ogg",
+                attributes=[
+                    raw.types.DocumentAttributeAudio(
+                        duration=1,
+                        voice=True,
+                    ),
+                ],
+                nosound_video=True,
+                force_file=False,
+            ),
+            id="voice",
+        ),
+        pytest.param(
+            _upload_of(
+                "image/webp",
+                attributes=[
+                    raw.types.DocumentAttributeSticker(
+                        alt="",
+                        stickerset=raw.types.InputStickerSetEmpty(),
+                    ),
+                ],
+                nosound_video=True,
+                force_file=False,
+            ),
+            id="sticker",
+        ),
+        pytest.param(
+            _upload_of(
+                "video/mp4",
+                attributes=[
+                    raw.types.DocumentAttributeVideo(
+                        duration=1,
+                        w=1,
+                        h=1,
+                    ),
+                    raw.types.DocumentAttributeAnimated(),
+                ],
+                nosound_video=False,
+                force_file=False,
+            ),
+            id="gif",
+        ),
+    ],
+)
+async def test_a_protected_document_is_uploaded_again_as_the_same_kind(
+    client: MagicMock,
+    deliveries: Deliveries,
+    upload: raw.types.InputMediaUploadedDocument,
+) -> None:
+    _Telegram(client, errors=[])
+    document = Item(
+        media=raw.types.MessageMediaDocument(
+            document=raw.types.Document(
+                id=21,
+                access_hash=22,
+                file_reference=b"file",
+                date=0,
+                mime_type=upload.mime_type,
+                size=1,
+                dc_id=2,
+                attributes=upload.attributes,
+            ),
+        ),
+        text=FormattedText(text=""),
+        invert_media=False,
+        download_from=types.Message(id=7),
+    )
+
+    await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(document,),
+    )
+
+    query = client.invoke.await_args_list[0].args[0]
+    assert query == raw.functions.messages.UploadMedia(
+        peer=_TARGET,
+        media=upload,
+    )
+
+
+async def test_a_protected_text_is_sent_anew_with_nothing_downloaded(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+    text = Item(
+        media=None,
+        text=FormattedText(text="Mirror"),
+        invert_media=False,
+        download_from=types.Message(id=7),
+    )
+
+    queries = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(text,),
+    )
+
+    assert [type(query).__name__ for query in queries] == ["SendMessage"]
+    assert telegram.downloaded == []
+
+
+async def test_a_protected_file_on_its_way_to_one_target_holds_no_other_target(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+    first_download = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_download(
+        message: types.Message,
+        *,
+        file_name: str,
+    ) -> str:
+        if not first_download.is_set():
+            first_download.set()
+            await release.wait()
+
+        return await telegram.download(message, file_name=file_name)
+
+    async def send(
+        query: raw.functions.messages.UploadMedia | _AnewQueryType,
+        *,
+        sleep_threshold: int,
+    ) -> raw.base.MessageMedia | None:
+        if isinstance(query, raw.functions.messages.SendMedia):
+            release.set()
+
+        return await telegram.answer(query, sleep_threshold=sleep_threshold)
+
+    client.download_media.side_effect = slow_download
+    client.invoke.side_effect = send
+
+    async with (
+        asyncio.timeout(1),
+        Sender.open(
+            client,
+            deliveries=deliveries,
+            limits=_LIMITS,
+        ) as sender,
+    ):
+        post = _anew_post(_protected_album()[:1])
+        sender.put(post)
+        await first_download.wait()
+
+        other = dataclasses.replace(
+            post,
+            target=-2002,
+        )
+
+        sender.put(other)
+
+    queries = [sent_call.args[0] for sent_call in client.invoke.await_args_list]
+    assert [(type(query).__name__, _chat_id(query.peer)) for query in queries] == [
+        ("UploadMedia", -2002),
+        ("SendMedia", -2002),
+        ("UploadMedia", -2001),
+        ("SendMedia", -2001),
+    ]
+
+    assert _statuses(store_file) == {-2001: {7: "sent"}, -2002: {7: "sent"}}
+
+    # Both targets share the post, so the file one uploads must not leak into the other's.
+    assert post.anew == _protected_album()[:1]
