@@ -46,11 +46,13 @@ lock:
 
 # `codespell` reads tracked files only, so an untracked local file cannot fail the gate; `uv.lock` holds hashes.
 [group("check")]
-[doc("Check the formatting, lint and the spelling")]
+[doc("Check the formatting, lint, the spelling, the Markdown and the workflows")]
 lint:
     uv run ruff format --check .
     uv run ruff check .
     git ls-files -z -- ':!uv.lock' | xargs -0 uv run codespell
+    git ls-files -z -- '*.md' | xargs -0 uv run pymarkdown scan
+    uv run zizmor .github
 
 [group("check")]
 [doc("Auto-fix lint findings, then reformat")]
@@ -64,7 +66,12 @@ typecheck:
     uv run mypy {{ code_dirs }}
 
 [group("check")]
-[doc("Run everything CI runs")]
+[doc("Check every link in the tracked Markdown files")]
+links:
+    git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --include-fragments
+
+[group("check")]
+[doc("Run every check CI runs except the links, which need the network")]
 ci: lint typecheck test
 
 [group("test")]
