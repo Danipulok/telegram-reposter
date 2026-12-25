@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import random
+import sqlite3
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -161,6 +162,15 @@ def command(
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
         sys.exit(f"telegram-reposter: {str(er) or f'could not reach Telegram ({type(er).__name__})'}")
+    # `kurigram` keeps the session file locked while it runs, and another program can lock the deliveries file.
+    except sqlite3.OperationalError as er:
+        if er.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+            raise
+
+        sys.exit(
+            f"telegram-reposter: the session or deliveries file of {parsed.config} is locked by another"
+            " telegram-reposter or another program; stop it first"
+        )
     # The first start asks for the phone number and login code on the terminal; the prompt has no line end.
     except EOFError:
         sys.exit("\ntelegram-reposter: the first start logs in, so run it once in a terminal")

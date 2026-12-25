@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import re
+import sqlite3
 import sys
 from collections.abc import AsyncGenerator, Collection, Mapping
 from dataclasses import dataclass
@@ -536,6 +537,65 @@ def test_a_failed_start_prints_one_message(
         )
 
     assert raised.value.code == message.replace("{session_file}", str(tmp_path / "account.session"))
+
+
+@pytest.mark.parametrize(
+    ("command", "link"),
+    [
+        pytest.param("run", [], id="run"),
+        pytest.param("explain", ["https://t.me/c/2/7"], id="explain"),
+    ],
+)
+def test_a_session_another_process_holds_stops_the_start_with_one_message(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+    *,
+    command: str,
+    link: list[str],
+) -> None:
+    locked = sqlite3.OperationalError("database is locked")
+    locked.sqlite_errorcode = sqlite3.SQLITE_BUSY
+
+    client.__aenter__.side_effect = locked
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    config = _write_config(tmp_path)
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            [command, str(config), *link],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        f"telegram-reposter: the session or deliveries file of {config} is locked by another telegram-reposter"
+        " or another program; stop it first"
+    )
+
+
+def test_another_database_error_at_start_is_not_taken_for_a_held_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    broken = sqlite3.OperationalError("disk I/O error")
+    broken.sqlite_errorcode = sqlite3.SQLITE_IOERR
+
+    client.__aenter__.side_effect = broken
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match=r"^disk I/O error$"):
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
 
 
 def test_a_chat_the_account_has_none_with_stops_the_start_with_one_message(
