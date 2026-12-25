@@ -1,6 +1,8 @@
 """The YAML config: one account and the routes it serves."""
 
+import copy
 import re
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Annotated, Final, Self, override
 
@@ -13,7 +15,7 @@ from telegram_reposter.formatted import FormattedText, parsed_html
 from telegram_reposter.types import ChatIdType, FolderNameType, RouteNameType
 
 if TYPE_CHECKING:
-    from collections.abc import Hashable
+    from collections.abc import Hashable, Sequence
     from pathlib import Path
 
     from _typeshed import Incomplete
@@ -188,6 +190,9 @@ class Config(_Model):
     session: Annotated[str, Field(pattern=r"^[\w-]+$")]
     routes: tuple[Route, ...]
 
+    # Nothing reads it: it is where the user names chat ids as YAML anchors before the routes use them.
+    chats: dict[str, ChatIdType] = Field(default_factory=dict)
+
 
 class _Loader(yaml.SafeLoader):
     """YAML that refuses a key set twice, which PyYAML would replace with the last one.
@@ -212,6 +217,36 @@ class _Loader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Route:
+    """A route as merged from its layers, with the entry of the file it came from and the layer behind each key."""
+
+    values: Incomplete
+    entry: int
+    layers: tuple[str, ...]
+    setters: dict[tuple[Hashable, ...], str]
+
+    def source(self, location: Sequence[Hashable]) -> str | None:
+        """Which layer set the key at `location`, else the layers that set a key inside it, else `None`."""
+        key = tuple(location)
+        for end in range(len(key), 0, -1):
+            if (label := self.setters.get(key[:end])) is not None:
+                return f"set by {label}"
+
+        inside = {label for path, label in self.setters.items() if path[: len(key)] == key}
+        labels = [layer for layer in self.layers if layer in inside]
+        if not labels:
+            return None
+
+        return f"set by {labels[0]}" if len(labels) == 1 else f"merged from {', '.join(labels)}"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Expansion:
+    config: Incomplete
+    routes: tuple[_Route, ...]
+
+
 def load_config(path: Path) -> Config:
     """Read the YAML config at `path`; a `ConfigError` holds one line per problem."""
     try:
@@ -225,13 +260,317 @@ def load_config(path: Path) -> Config:
         raise ConfigError(msg) from er
 
     try:
-        return Config.model_validate(raw)
+        expansion = _expanded(raw, path=path)
+    # Two layers each holding a mapping that contains itself merge without end.
+    except RecursionError as er:
+        msg = f"{path}: a YAML anchor is used inside the mapping it names"
+        raise ConfigError(msg) from er
+
+    try:
+        return Config.model_validate(expansion.config)
     except ValidationError as er:
-        msg = "\n".join(f"{path}: {_describe(error)}" for error in er.errors(include_url=False))
+        msg = "\n".join(
+            f"{path}: {_describe(error, routes=expansion.routes)}" for error in er.errors(include_url=False)
+        )
+
         raise ConfigError(msg) from er
 
 
-def _describe(error: ErrorDetails) -> str:
+def _expanded(
+    raw: Incomplete,
+    *,
+    path: Path,
+) -> _Expansion:
+    """`raw` with `defaults` and `presets` merged into every route, and each `each` entry made into its routes."""
+    if not isinstance(raw, dict):
+        return _Expansion(
+            config=raw,
+            routes=(),
+        )
+
+    config = dict(raw)
+    problems: list[str] = []
+    defaults = _layer(
+        config.pop("defaults", None),
+        where="defaults",
+        problems=problems,
+    )
+
+    presets: dict[Hashable, dict[Hashable, Incomplete]] = {}
+    named = config.pop("presets", None)
+    if named is not None and not isinstance(named, dict):
+        problems.append("presets: should be a mapping of preset names to route keys")
+
+    if isinstance(named, dict):
+        presets = {
+            name: _layer(
+                preset,
+                where=f"presets.{name}",
+                problems=problems,
+            )
+            for name, preset in named.items()
+        }
+
+    routes: list[_Route] = []
+    entries = config.get("routes")
+    if isinstance(entries, list):
+        for index, entry in enumerate(entries):
+            routes += _routes_of(
+                entry,
+                index=index,
+                defaults=defaults,
+                presets=presets,
+                problems=problems,
+            )
+
+        config["routes"] = [route.values for route in routes]
+
+    if problems:
+        msg = "\n".join(f"{path}: {problem}" for problem in problems)
+        raise ConfigError(msg)
+
+    return _Expansion(
+        config=config,
+        routes=tuple(routes),
+    )
+
+
+def _layer(
+    raw: Incomplete,
+    *,
+    where: str,
+    problems: list[str],
+) -> dict[Hashable, Incomplete]:
+    if raw is None:
+        return {}
+
+    if not isinstance(raw, dict):
+        problems.append(f"{where}: should be a mapping of route keys")
+        return {}
+
+    for key in raw:
+        if key in {"name", "use", "each"}:
+            problems.append(f"{where}.{key}: only a route can set this key")
+            continue
+
+        if key not in Route.model_fields:
+            problems.append(f"{where}.{key}: no route has this key")
+
+    return raw
+
+
+def _routes_of(
+    entry: Incomplete,
+    *,
+    index: int,
+    defaults: dict[Hashable, Incomplete],
+    presets: dict[Hashable, dict[Hashable, Incomplete]],
+    problems: list[str],
+) -> list[_Route]:
+    if not isinstance(entry, dict):
+        route = _Route(
+            values=entry,
+            entry=index,
+            layers=("the route",),
+            setters={},
+        )
+
+        return [route]
+
+    where = f"routes.{index + 1}"
+    own = dict(entry)
+    use = own.pop("use", [])
+    if not isinstance(use, list) or not all(isinstance(name, str) for name in use):
+        problems.append(f"{where}.use: should be a list of preset names")
+        use = []
+
+    layers: dict[str, dict[Hashable, Incomplete]] = {"defaults": defaults} if defaults else {}
+    for position, name in enumerate(use):
+        if name in use[:position]:
+            problems.append(f"{where}.use: names the preset {name} twice")
+            continue
+
+        if name not in presets:
+            problems.append(f"{where}.use: no preset is named {name}")
+            continue
+
+        layers[f"preset {name}"] = presets[name]
+
+    layers["the route"] = own
+    if "each" not in own:
+        return [
+            _merged(
+                layers,
+                entry=index,
+                name=own.get("name"),
+                problems=problems,
+            )
+        ]
+
+    family = own.pop("each")
+    if not isinstance(family, dict) or not family:
+        problems.append(f"{where}.each: should be a mapping of names to what each of their routes sets")
+        return []
+
+    family_name = own.get("name")
+    routes: list[_Route] = []
+    for key, member in family.items():
+        member_layer = _layer(
+            member,
+            where=f"{where}.each.{key}",
+            problems=problems,
+        )
+
+        route = _merged(
+            {**layers, f"each.{key}": member_layer},
+            entry=index,
+            name=f"{family_name}-{key}" if isinstance(family_name, str) else family_name,
+            problems=problems,
+        )
+
+        routes.append(route)
+
+    return routes
+
+
+def _merged(
+    layers: dict[str, dict[Hashable, Incomplete]],
+    *,
+    entry: int,
+    name: Incomplete,
+    problems: list[str],
+) -> _Route:
+    values: dict[Hashable, Incomplete] = {}
+    setters: dict[tuple[Hashable, ...], str] = {}
+    for label, layer in layers.items():
+        refused = _merge(
+            values,
+            layer=layer,
+            label=label,
+            setters=setters,
+            path=(),
+        )
+
+        for location in refused:
+            dotted = ".".join([_heading(entry, name=name), *map(str, location)])
+            problems.append(f"{dotted}: null takes back only a mapping; {label} sets it, write [] to empty a list")
+
+    if isinstance(name, str):
+        values["name"] = name
+
+    return _Route(
+        values=values,
+        entry=entry,
+        layers=tuple(layers),
+        setters=setters,
+    )
+
+
+def _merge(
+    values: dict[Hashable, Incomplete],
+    *,
+    layer: dict[Hashable, Incomplete],
+    label: str,
+    setters: dict[tuple[Hashable, ...], str],
+    path: tuple[Hashable, ...],
+) -> list[tuple[Hashable, ...]]:
+    """Merge `layer` into `values` key by key and return where a `null` fell on a list or a value."""
+    refused: list[tuple[Hashable, ...]] = []
+    for key, value in layer.items():
+        location = (*path, key)
+        current = values.get(key)
+        if isinstance(value, dict) and isinstance(current, dict):
+            if (earlier := setters.pop(location, None)) is not None:
+                setters.update({(*location, child): earlier for child in current})
+
+            refused += _merge(
+                current,
+                layer=value,
+                label=label,
+                setters=setters,
+                path=location,
+            )
+
+            continue
+
+        if isinstance(current, dict):
+            setters.pop(location, None)
+            _forget(
+                setters,
+                mapping=current,
+                path=location,
+            )
+
+        if value is None and isinstance(current, dict):
+            del values[key]
+            continue
+
+        # A filter lost to an unquoted `#` reads as `null`, so it must not empty a list in silence.
+        if value is None and current is not None:
+            refused.append(location)
+            continue
+
+        values[key] = copy.deepcopy(value)
+        setters[location] = label
+
+    return refused
+
+
+def _forget(
+    setters: dict[tuple[Hashable, ...], str],
+    *,
+    mapping: dict[Hashable, Incomplete],
+    path: tuple[Hashable, ...],
+) -> None:
+    """Drop the setter of every path inside `mapping`, which sits at `path`."""
+    for key, value in mapping.items():
+        location = (*path, key)
+        setters.pop(location, None)
+        if isinstance(value, dict):
+            _forget(
+                setters,
+                mapping=value,
+                path=location,
+            )
+
+
+def _describe(
+    error: ErrorDetails,
+    *,
+    routes: Sequence[_Route],
+) -> str:
+    match error["loc"]:
+        case ("routes", int() as index, *rest) if routes:
+            route = routes[index]
+        case location:
+            return _line(location, message=error["msg"])
+
+    if len(route.layers) == 1:
+        return _line(("routes", route.entry, *rest), message=error["msg"])
+
+    heading = _heading(route.entry, name=route.values.get("name"))
+    line = f"{'.'.join([heading, *_parts(rest)])}: {error['msg']}"
+
+    source = route.source(rest)
+    return line if source is None else f"{line} ({source})"
+
+
+def _line(
+    location: Sequence[str | int],
+    *,
+    message: str,
+) -> str:
+    return f"{'.'.join(_parts(location))}: {message}" if location else message
+
+
+def _heading(
+    entry: int,
+    *,
+    name: Incomplete,
+) -> str:
+    return f"routes.{entry + 1} ({name})" if isinstance(name, str) else f"routes.{entry + 1}"
+
+
+def _parts(location: Sequence[str | int]) -> list[str]:
     # A position in a list is counted from 1, as a person counts the routes in the file.
-    location = ".".join(str(part + 1) if isinstance(part, int) else part for part in error["loc"])
-    return f"{location}: {error['msg']}" if location else error["msg"]
+    return [str(part + 1) if isinstance(part, int) else part for part in location]
