@@ -9,6 +9,7 @@ export UV_NO_SYNC := if env("CI", "") != "" { "true" } else { "false" }
 export UV_LOCKED := if env("CI", "") != "" { "true" } else { "false" }
 
 code_dirs := "src tests benchmarks"
+git_cliff := "uvx git-cliff@2.14.2"
 
 [doc("Show the recipes")]
 default:
@@ -84,3 +85,56 @@ bench:
 schema:
     uv run python -m telegram_reposter.schema > schema/config.schema.json.new || { rm schema/config.schema.json.new; exit 1; }
     mv schema/config.schema.json.new schema/config.schema.json
+
+[group("release")]
+[doc("Print the notes of the commits since the last release (a pre-release does not count)")]
+changelog:
+    {{ git_cliff }} --unreleased
+
+# Two tags on one commit give `hatch-vcs` either version, so a tag build names its own and checks the wheel reports it.
+[group("release")]
+[doc("Build the wheel and the sdist into `dist/`, and check the wheel starts; with a tag, build that tag's version")]
+[positional-arguments]
+dist tag="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n "$1" ]]; then
+        export SETUPTOOLS_SCM_PRETEND_VERSION="${1#v}"
+    fi
+
+    uv build --clear
+    built=$(uv run --isolated --no-project --with dist/*.whl telegram-reposter --version)
+    echo "$built"
+    if [[ -n "$1" && "$built" != "${1#v}" ]]; then
+        echo "dist: the wheel reports $built, but the tag is $1" >&2
+        exit 1
+    fi
+
+[group("release")]
+[doc("Create the GitHub release of a pushed tag, with its notes and `dist/`")]
+[positional-arguments]
+release-github tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    stable='^v[0-9]+\.[0-9]+\.[0-9]+$'
+    prerelease=true
+    if [[ "$1" =~ $stable ]]; then
+        prerelease=false
+    fi
+
+    # A pre-release never counts as the previous release, so a release candidate's notes also run from the last full release.
+    previous=$(git tag --merged "$1" --sort=-v:refname | grep -E "$stable" | grep -vxF "$1" | head -n 1 || true)
+
+    if [[ -n "$previous" ]]; then
+        notes=$({{ git_cliff }} "$previous..$1" --tag "$1" --strip all)
+    else
+        # A first release has no range to name; `--latest` alone would read the newest tag in the clone, not this one.
+        notes=$({{ git_cliff }} --latest --tag-pattern "^$(sed 's/[][\.^$*+?(){}|]/\\&/g' <<< "$1")\$" --strip all)
+    fi
+
+    gh release create "$1" dist/* --verify-tag --prerelease="$prerelease" --notes "$notes"
+
+[group("release")]
+[doc("Upload `dist/` to PyPI; in CI it signs in through trusted publishing")]
+publish:
+    uv publish
