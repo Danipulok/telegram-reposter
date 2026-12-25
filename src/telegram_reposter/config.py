@@ -93,8 +93,15 @@ class Template(_Model):
 
     text: _HtmlType
     signatures: tuple[_HtmlType, ...] = ()
-    origin: _HtmlType = parsed_html("\n\n↓ from {chat}")
-    author: _HtmlType = parsed_html("<b>{name}</b>\n")
+    origin: _HtmlType = Field(
+        default="\n\n↓ from {chat}",
+        validate_default=True,
+    )
+
+    author: _HtmlType = Field(
+        default="<b>{name}</b>\n",
+        validate_default=True,
+    )
 
     @model_validator(mode="after")
     def _known_placeholders(self) -> Self:

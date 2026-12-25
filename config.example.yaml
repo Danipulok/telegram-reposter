@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Danipulok/telegram-reposter/main/schema/config.schema.json
 # Every key is explained in https://github.com/Danipulok/telegram-reposter#set-up
 session: main
 

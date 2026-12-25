@@ -59,10 +59,12 @@ lint = [
 ]
 typecheck = [
     "mypy>=2.4.1",
+    "types-jsonschema>=4.26.0.20261006",
     "types-pyyaml>=6.0.12.20261103",
 ]
 tests = [
     "inline-snapshot>=0.36.1",
+    "jsonschema>=4.26.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1",
 ]
@@ -85,6 +87,7 @@ include = [
     "/tests",
     "/ruff-base.toml",
     "/config.example.yaml",
+    "/schema",
 ]
 
 [tool.uv]

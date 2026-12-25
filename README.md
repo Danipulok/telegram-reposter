@@ -79,6 +79,8 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
 
    Your account must be a member of every source group and channel, have a chat open with every source person or bot, and be allowed to post in every target. An id of a chat the account has none with makes it refuse to start; a target it cannot post to logs `Sender._attempt.error` at the first post. A route left with no chat to read, because its chats are all targets or its folders hold only targets or chats the account left, makes it refuse to start too.
 
+   The first line of `config.example.yaml` points your editor at the config's [JSON Schema](https://github.com/Danipulok/telegram-reposter/blob/main/schema/config.schema.json): with a YAML plugin built on `yaml-language-server`, such as Red Hat's YAML extension for VS Code, the editor completes each key and marks a wrong one as you type. For a config you made before, copy that line to its top. It checks `defaults`, each preset and each route on its own, so a route that ends up with no `targets` once its presets are added, or with `sources`, `replace_words` or `replace_patterns` set to `null` and filled by no other layer, looks fine there, and the reposter refuses it at start.
+
 ## Run
 
 ```sh
@@ -114,6 +116,8 @@ You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`j
 just install
 just ci
 ```
+
+`just schema` writes `schema/config.schema.json` again after a change to the config's keys; the tests fail while it is out of date.
 
 `just bench` measures how long the reposter's own code takes over one new post, without the network. On every pull request [CodSpeed](https://codspeed.io) runs the same measurements and reports how much faster or slower it got.
 
