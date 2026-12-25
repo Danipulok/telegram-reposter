@@ -1,0 +1,43 @@
+name: Bug report
+description: telegram-reposter sent something wrong, missed a post or crashed
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you ran, what you expected to arrive, and what arrived instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Config
+      description: The routes involved. Replace chat ids, names and credentials with placeholders, and never paste your session file.
+      render: yaml
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The lines it printed around the problem, such as a `Sender._attempt.error` line and its traceback. These lines hold chat ids and route names, so replace them with placeholders here too.
+      render: text
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `telegram-reposter --version`.
+    validations:
+      required: true
+
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04
+    validations:
+      required: true

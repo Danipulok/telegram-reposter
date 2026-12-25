@@ -1,0 +1,17 @@
+name: Feature request
+description: Something telegram-reposter should do that it does not
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The chats involved and what should arrive where, not the option you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you work around it now, if at all.
