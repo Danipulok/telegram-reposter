@@ -192,6 +192,12 @@ routes:
             id="placeholder-without-quotes",
         ),
         pytest.param(
+            "session: 2026-02-30\nroutes: []\n",
+            "day 30 must be in range 1..28 for month 2 in year 2026; put the value in quotes if it is no date\n"
+            '  in "{path}", line 1, column 10',
+            id="impossible-date",
+        ),
+        pytest.param(
             "",
             "Input should be a valid dictionary or instance of Config",
             id="empty-file",

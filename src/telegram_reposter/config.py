@@ -218,7 +218,7 @@ class Config(_Model):
 
 
 class _Loader(yaml.SafeLoader):
-    """YAML that refuses a key set twice, which PyYAML would replace with the last one.
+    """YAML that refuses a key set twice, which PyYAML would replace with the last one, and says where a value fails.
 
     A route copied without its `- ` merges into the route above it, and that route is lost.
     """
@@ -246,6 +246,20 @@ class _Loader(yaml.SafeLoader):
             seen.add(key_node.value)
 
         return super().construct_mapping(node, deep=deep)
+
+    @override
+    def construct_object(
+        self,
+        node: yaml.Node,
+        deep: bool = False,
+    ) -> Incomplete:
+        try:
+            return super().construct_object(node, deep=deep)
+        # An unquoted value shaped like a date that does not exist, such as `2026-02-30`, raises a bare `ValueError`.
+        #  https://github.com/yaml/pyyaml/blob/49e3d3a50246d84656b8670c10a5256119be9de8/lib/yaml/constructor.py#L353
+        except ValueError as er:
+            msg = f"{er}; put the value in quotes if it is no date"
+            raise yaml.constructor.ConstructorError(None, None, msg, node.start_mark) from er
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
