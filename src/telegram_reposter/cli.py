@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import random
+import sqlite3
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -17,6 +18,7 @@ from pyrogram.errors import Unauthorized
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
 from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.explaining import explain
 from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sending import REQUEST_ERRORS, Sender, read_limits
 from telegram_reposter.sources import resolve_routes
@@ -106,6 +108,23 @@ def command(
         help="the YAML config",
     )
 
+    explain_parser = commands.add_parser(
+        "explain",
+        help="say what run does with one post, and send nothing",
+        epilog=_ENVIRONMENT_HELP,
+    )
+
+    explain_parser.add_argument(
+        "config",
+        type=Path,
+        help="the YAML config; the account's session file is kept beside it",
+    )
+
+    explain_parser.add_argument(
+        "link",
+        help="the post's link, such as https://t.me/channel/123",
+    )
+
     parsed = parser.parse_args(arguments)
 
     if parsed.command == "check":
@@ -133,6 +152,7 @@ def command(
             _run(
                 parsed.config,
                 app=app,
+                link=parsed.link if parsed.command == "explain" else None,
             )
         )
     except ConfigError as er:
@@ -142,6 +162,15 @@ def command(
         # `kurigram` raises a bare `ConnectionError()` once it gives up connecting.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/connection/connection.py#L123
         sys.exit(f"telegram-reposter: {str(er) or f'could not reach Telegram ({type(er).__name__})'}")
+    # `kurigram` keeps the session file locked while it runs, and another program can lock the deliveries file.
+    except sqlite3.OperationalError as er:
+        if er.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+            raise
+
+        sys.exit(
+            f"telegram-reposter: the session or deliveries file of {parsed.config} is locked by another"
+            " telegram-reposter or another program; stop it first"
+        )
     # The first start asks for the phone number and login code on the terminal; the prompt has no line end.
     except EOFError:
         sys.exit("\ntelegram-reposter: the first start logs in, so run it once in a terminal")
@@ -168,7 +197,9 @@ async def _run(
     config_path: Path,
     *,
     app: TelegramApp,
+    link: str | None,
 ) -> None:
+    """Send the routes' posts until stopped, or with `link` only say what that would do with the post there."""
     config = load_config(config_path)
     client = build_client(
         config.session,
@@ -182,16 +213,53 @@ async def _run(
         with Deliveries.open(deliveries_file) as deliveries:
             async with client:
                 routes = await resolve_routes(client, routes=config.routes)
-                await _serve(
-                    client,
-                    routes=routes,
-                    deliveries=deliveries,
+
+                work = (
+                    _serve(
+                        client,
+                        routes=routes,
+                        deliveries=deliveries,
+                    )
+                    if link is None
+                    else _explain(
+                        client,
+                        link=link,
+                        routes=routes,
+                        deliveries=deliveries,
+                    )
                 )
+
+                await work
 
     # Logged out from another device, expired, or the account was banned.
     except Unauthorized as er:
         msg = f"{session_file}: Telegram ended this login ({er.ID}); delete it to log in again"
         raise ConfigError(msg) from er
+
+
+async def _explain(
+    client: pyrogram.Client,
+    *,
+    link: str,
+    routes: Sequence[ResolvedRoute],
+    deliveries: Deliveries,
+) -> None:
+    try:
+        text = await explain(
+            client,
+            link=link,
+            routes=routes,
+            deliveries=deliveries,
+            chance=random.Random(),
+        )
+    # `kurigram` refuses a link it cannot read with a bare `ValueError`.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/messages/get_messages.py#L219
+    except ValueError:
+        sys.exit(f"telegram-reposter: {link} is not a link to a post, such as https://t.me/channel/123")
+
+    # A redirected stdout on Windows takes the locale code page, which has no emoji: `UnicodeEncodeError`.
+    #  https://docs.python.org/3.14/library/sys.html#sys.stdout
+    sys.stdout.buffer.write(f"{text}\n".encode())
 
 
 async def _serve(

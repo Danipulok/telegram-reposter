@@ -97,7 +97,7 @@ telegram-reposter run ~/reposter/config.yaml
 
 The first start prints the banner of `kurigram`, the Telegram library it uses, then asks for your phone number (`Enter phone number or bot token:`; type it as `+` and the country code, never a bot token, then `y` to confirm it), the login code Telegram sends you, an email and the code sent to it if Telegram asks for one, and your two-step verification password if you set one, so run it once in a terminal; Ctrl+C at one of these prompts takes effect after Enter. Later starts reuse the session file and need no terminal.
 
-It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits, except the posts of a target Telegram asked it to wait for, or whose send lost the connection: those are sent at the next start, and `Sender._deliver.drop` is logged for each. The post that lost the connection while one of its messages was out is the one exception: that message may have arrived, so the post is left out. A post sent as several messages that was halfway out when the wait came is not sent again, so its last messages are missing, and `Sender._deliver.drop_partial` is logged. A post of a chat that restricts forwarding has its files downloaded and uploaded again before it is sent, which can take long for large videos; a second Ctrl+C stops once the parts of the file already on their way are sent, without waiting for the rest. A stop before `Reposting.catch_up.end` leaves the rest of what came while it was stopped, and the new posts waiting behind it, for the next start, except in a chat it had not read before this start: what came there meanwhile may be left out, as `initial_posts` says. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `database is locked`.
+It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits, except the posts of a target Telegram asked it to wait for, or whose send lost the connection: those are sent at the next start, and `Sender._deliver.drop` is logged for each. The post that lost the connection while one of its messages was out is the one exception: that message may have arrived, so the post is left out. A post sent as several messages that was halfway out when the wait came is not sent again, so its last messages are missing, and `Sender._deliver.drop_partial` is logged. A post of a chat that restricts forwarding has its files downloaded and uploaded again before it is sent, which can take long for large videos; a second Ctrl+C stops once the parts of the file already on their way are sent, without waiting for the rest. A stop before `Reposting.catch_up.end` leaves the rest of what came while it was stopped, and the new posts waiting behind it, for the next start, except in a chat it had not read before this start: what came there meanwhile may be left out, as `initial_posts` says. Folders are read once at start, so a chat added to a folder is read after the next start. Run only one `telegram-reposter` per session file: a second one on the same file stops with `the session or deliveries file of <config> is locked by another telegram-reposter or another program; stop it first`.
 
 It keeps which post went to which target, and how far it read each chat for each target, in `<session>.deliveries.sqlite` beside the config, so a post is sent to a target once, also across a restart. Stop it first, then delete that file, and the `-wal` and `-shm` files beside it if there are any, to forget both: each chat is then read as new at the next start, as `initial_posts` says, and a post Telegram hands over again after that is sent again.
 
@@ -115,6 +115,29 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 - `Sender._attempt.lost`: a send timed out or lost the connection, and the post is sent again as it was in 10 seconds, with `Sender._deliver.retry`. This one also prints the traceback.
 - `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection six times), and the other targets still get it; or a post `replace_*` changed, or one of a chat that restricts forwarding, has media that cannot be sent as a new message, and no target gets it; or the file of a post from such a chat could not be downloaded or uploaded for a target, and that target does not get it. This one also prints the traceback.
 - `Reposting._take.error`: a new album could not be read, or was deleted, and its next item tries again. This one also prints the traceback.
+
+## Explain a post
+
+```sh
+telegram-reposter explain ~/reposter/config.yaml https://t.me/channel/123
+```
+
+Stop `run` first: both use the same session file, and `explain` stops with a one-line message while `run` holds it. Copy the link from the post's menu in Telegram; a link to one item of an album explains the whole album. It logs in as `run` does and sends nothing. For each target a route reading the post's chat sends to, it prints a paragraph such as:
+
+```text
+to -2001, route 'news': sends it anew:
+    Big deal #ad
+    Today only
+  route 'ads' leaves it out by skip_tags #ad
+  delivery: sent
+```
+
+The first line names the route that decides the target and what it does: leaves the post out by a rule such as `skip_tags #ad`, forwards it, copies it as it is, sends it anew with the text it sends (`item 1:`, `item 2:` for an album, before a long text is cut into several messages), sends it anew as plain text, without its rich content, for a rich message (a post built of blocks) whose text the route changes, or cannot send it, with why. With a `template` that has several `signatures`, the text shows one of them picked at random. Each other route to that target that leaves the post out follows, with its rule. The `delivery:` line says where the post stands in that target:
+
+- `sent`, `failed`, `skipped`, or `sending`: `run` handled it, and never sends it there again. `sending` means a send was started and its end never recorded, as when `run` stopped in the middle of it: the post may not have reached the target, may have arrived, or may have arrived only in part.
+- `not handled yet`: as things stand now, `run` sends it there at its next start, or while it runs, unless a rule leaves it out or it cannot be sent. For a target whose first start is still to come, posts that arrive before that start can push this one out of the newest `initial_posts`.
+- `never handled, and no start will read it: this target read the chat past it`: `run` read the chat past this post for the target and kept no record of it, so it never sends it there. Most often the target's first start skipped it, as `initial_posts` says; an album `run` could not read at the time, which logs `Reposting._take.error`, lands here too.
+- `not handled yet, but as things stand this target's first start skips ...`: `run` has not read the chat for this target yet, and its first start gets only the newest `initial_posts` posts, which this one is not among now. With `initial_posts` above 0, if newer posts are deleted before that start, this one can move back among the newest `initial_posts`, and then `run` sends it.
 
 ## Develop
 
