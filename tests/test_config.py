@@ -185,6 +185,13 @@ routes:
             id="routes-with-nothing-to-read",
         ),
         pytest.param(
+            "session: main\nroutes:\n  - name: news\n    sources: {chats: [-1001]}\n    targets: [-1002]\n"
+            "    mode: copy\n    template:\n      text: {{text}}\n",
+            'a value that starts with { or [ needs quotes, and a placeholder has one pair of braces, such as "{text}"\n'
+            '  in "{path}", line 8, column 14',
+            id="placeholder-without-quotes",
+        ),
+        pytest.param(
             "",
             "Input should be a valid dictionary or instance of Config",
             id="empty-file",

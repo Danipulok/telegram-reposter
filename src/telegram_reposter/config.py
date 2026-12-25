@@ -231,6 +231,14 @@ class _Loader(yaml.SafeLoader):
     ) -> dict[Hashable, Incomplete]:
         seen: set[str] = set()
         for key_node, _value_node in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                msg: str = (
+                    "a value that starts with { or [ needs quotes,"
+                    ' and a placeholder has one pair of braces, such as "{text}"'
+                )
+
+                raise yaml.constructor.ConstructorError(None, None, msg, key_node.start_mark)
+
             if key_node.value in seen:
                 msg = f"{key_node.value} is set twice"
                 raise yaml.constructor.ConstructorError(None, None, msg, key_node.start_mark)
