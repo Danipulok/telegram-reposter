@@ -30,7 +30,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    export TELEGRAM_API_HASH='your api_hash'
    ```
 
-3. Copy [`config.example.yaml`](config.example.yaml) to a folder of its own and edit it:
+3. Copy [`config.example.yaml`](https://github.com/Danipulok/telegram-reposter/blob/main/config.example.yaml) to a folder of its own and edit it:
 
    ```sh
    mkdir -p ~/reposter
@@ -125,4 +125,4 @@ just ci
 
 Copyright (c) 2026-present Danipulok.
 
-`telegram-reposter` is licensed under the [GNU Affero General Public License, version 3 or later](LICENSE). You can use, change and share it. If you give a copy to others, changed or not, or let others use a changed copy over a network, you must share its source under the same license.
+`telegram-reposter` is licensed under the [GNU Affero General Public License, version 3 or later](https://github.com/Danipulok/telegram-reposter/blob/main/LICENSE). You can use, change and share it. If you give a copy to others, changed or not, or let others use a changed copy over a network, you must share its source under the same license.
