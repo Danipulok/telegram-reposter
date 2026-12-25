@@ -34,6 +34,7 @@ __all__ = [
     "chosen",
     "fed_targets",
     "is_post",
+    "start_after",
     "verdicts",
 ]
 
@@ -148,7 +149,7 @@ class Reposting:
             # Targets new to the chat with one `initial_posts` share one read of its history.
             initial_posts = resolved.route.initial_posts
             if initial_posts not in starts:
-                starts[initial_posts] = await _start_after(
+                starts[initial_posts] = await start_after(
                     self._client,
                     chat_id=chat_id,
                     initial_posts=initial_posts,
@@ -310,7 +311,7 @@ def is_post(message: types.Message) -> bool:
     return not (message.automatic_forward and message.chat.type is not enums.ChatType.PRIVATE)
 
 
-async def _start_after(
+async def start_after(
     client: pyrogram.Client,
     *,
     chat_id: ChatIdType,

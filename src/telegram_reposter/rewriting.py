@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Item",
+    "is_protected",
+    "is_sendable",
     "rewritten",
 ]
 
@@ -63,20 +65,13 @@ def rewritten(
     A template goes on the first message with text, the first one when none has, and only on a post that can be sent
     anew; any other is copied as it is.
     """
-    # A channel that restricts forwarding sets it on itself, and its posts read `noforwards=False`; a bot sets it on
-    #  each message.
-    chat = messages[0].chat
-    protected: bool = bool(chat is not None and chat.has_protected_content) or any(
-        message.has_protected_content for message in messages
-    )
+    protected = is_protected(messages)
 
     if not protected and not route.replace_words and not route.replace_patterns and route.template is None:
         return ()
 
-    # `kurigram` keeps the message it parsed from, typed as optional though it sets it on every message it reads.
-    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/message.py#L1058
-    sources: list[raw.types.Message] = [message.raw for message in messages]  # type: ignore[misc]
-    sendable = all(is_sendable_anew(source) for source in sources)
+    sources = _sources(messages)
+    sendable = is_sendable(messages)
 
     # A protected post that cannot be sent anew goes the forwarding way, where Telegram refuses it.
     #  https://core.telegram.org/method/messages.forwardMessages
@@ -108,6 +103,27 @@ def rewritten(
         )
         for text, source, message in zip(texts, sources, messages, strict=True)
     )
+
+
+def is_protected(messages: Sequence[types.Message]) -> bool:
+    """Whether the post's chat restricts forwarding it."""
+    # A channel that restricts forwarding sets it on itself, and its posts read `noforwards=False`; a bot sets it on
+    #  each message.
+    chat = messages[0].chat
+    return bool(chat is not None and chat.has_protected_content) or any(
+        message.has_protected_content for message in messages
+    )
+
+
+def is_sendable(messages: Sequence[types.Message]) -> bool:
+    """Whether a `Sender` can send every message of the post anew."""
+    return all(is_sendable_anew(source) for source in _sources(messages))
+
+
+def _sources(messages: Sequence[types.Message]) -> list[raw.types.Message]:
+    # `kurigram` keeps the message it parsed from, typed as optional though it sets it on every message it reads.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/message.py#L1058
+    return [message.raw for message in messages]  # type: ignore[misc]
 
 
 def _replaced(

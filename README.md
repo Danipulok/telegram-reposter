@@ -116,6 +116,29 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 - `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection six times), and the other targets still get it; or a post `replace_*` changed, or one of a chat that restricts forwarding, has media that cannot be sent as a new message, and no target gets it; or the file of a post from such a chat could not be downloaded or uploaded for a target, and that target does not get it. This one also prints the traceback.
 - `Reposting._take.error`: a new album could not be read, or was deleted, and its next item tries again. This one also prints the traceback.
 
+## Explain a post
+
+```sh
+telegram-reposter explain ~/reposter/config.yaml https://t.me/channel/123
+```
+
+Stop `run` first: both use the same session file, and `explain` stops with a one-line message while `run` holds it. Copy the link from the post's menu in Telegram; a link to one item of an album explains the whole album. It logs in as `run` does and sends nothing. For each target a route reading the post's chat sends to, it prints a paragraph such as:
+
+```text
+to -2001, route 'news': sends it anew:
+    Big deal #ad
+    Today only
+  route 'ads' leaves it out by skip_tags #ad
+  delivery: sent
+```
+
+The first line names the route that decides the target and what it does: leaves the post out by a rule such as `skip_tags #ad`, forwards it, copies it as it is, sends it anew with the text it sends (`item 1:`, `item 2:` for an album, before a long text is cut into several messages), sends it anew as plain text, without its rich content, for a rich message (a post built of blocks) whose text the route changes, or cannot send it, with why. With a `template` that has several `signatures`, the text shows one of them picked at random. Each other route to that target that leaves the post out follows, with its rule. The `delivery:` line says where the post stands in that target:
+
+- `sent`, `failed`, `skipped`, or `sending`: `run` handled it, and never sends it there again. `sending` means a send was started and its end never recorded, as when `run` stopped in the middle of it: the post may not have reached the target, may have arrived, or may have arrived only in part.
+- `not handled yet`: as things stand now, `run` sends it there at its next start, or while it runs, unless a rule leaves it out or it cannot be sent. For a target whose first start is still to come, posts that arrive before that start can push this one out of the newest `initial_posts`.
+- `never handled, and no start will read it: this target read the chat past it`: `run` read the chat past this post for the target and kept no record of it, so it never sends it there. Most often the target's first start skipped it, as `initial_posts` says; an album `run` could not read at the time, which logs `Reposting._take.error`, lands here too.
+- `not handled yet, but as things stand this target's first start skips ...`: `run` has not read the chat for this target yet, and its first start gets only the newest `initial_posts` posts, which this one is not among now. With `initial_posts` above 0, if newer posts are deleted before that start, this one can move back among the newest `initial_posts`, and then `run` sends it.
+
 ## Develop
 
 You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`just`](https://just.systems/man/en/packages.html).

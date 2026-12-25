@@ -76,12 +76,28 @@ class Deliveries:
         message_id: int,
         target: ChatIdType,
     ) -> bool:
+        status = self.status(
+            chat_id=chat_id,
+            message_id=message_id,
+            target=target,
+        )
+
+        return status is not None
+
+    def status(
+        self,
+        *,
+        chat_id: ChatIdType,
+        message_id: int,
+        target: ChatIdType,
+    ) -> Status | None:
+        """Where the message stands in `target`, or `None` when it was never handled there."""
         row = self._connection.execute(
-            "SELECT 1 FROM deliveries WHERE chat_id = ? AND message_id = ? AND target_id = ?",
+            "SELECT status FROM deliveries WHERE chat_id = ? AND message_id = ? AND target_id = ?",
             (chat_id, message_id, target),
         ).fetchone()
 
-        return row is not None
+        return None if row is None else Status(row[0])
 
     def record(
         self,
