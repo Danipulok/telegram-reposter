@@ -108,6 +108,10 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 - `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection six times), and the other targets still get it; or a post `replace_*` changed, or one of a chat that restricts forwarding, has media that cannot be sent as a new message, and no target gets it; or the file of a post from such a chat could not be downloaded or uploaded for a target, and that target does not get it. This one also prints the traceback.
 - `Reposting._take.error`: a new album could not be read, or was deleted, and its next item tries again. This one also prints the traceback.
 
+## Run as a service
+
+[`docs/service`](https://github.com/Danipulok/telegram-reposter/blob/main/docs/service/README.md) holds a systemd user unit that runs `run` in the background on Linux, one copy per config, and says how to set it up.
+
 ## Develop
 
 You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`just`](https://just.systems/man/en/packages.html).
