@@ -1,0 +1,385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ChatIdType": {
+      "type": "integer"
+    },
+    "FolderNameType": {
+      "type": "string"
+    },
+    "Mode": {
+      "description": "How a route sends a post: a forward keeps its \"Forwarded from\" header, a copy is the account's own message.",
+      "enum": [
+        "forward",
+        "copy"
+      ],
+      "title": "Mode",
+      "type": "string"
+    },
+    "RouteNameType": {
+      "type": "string"
+    },
+    "Sources": {
+      "additionalProperties": false,
+      "description": "Chats by id, and the account's folders by name; a folder adds the chats in it.",
+      "properties": {
+        "chats": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ChatIdType"
+          },
+          "title": "Chats",
+          "type": "array"
+        },
+        "folders": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/FolderNameType"
+          },
+          "title": "Folders",
+          "type": "array"
+        }
+      },
+      "title": "Sources",
+      "type": "object"
+    },
+    "Template": {
+      "additionalProperties": false,
+      "description": "The HTML a copy is wrapped in, its placeholders filled per post.",
+      "properties": {
+        "text": {
+          "$ref": "#/$defs/_HtmlType"
+        },
+        "signatures": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/_HtmlType"
+          },
+          "title": "Signatures",
+          "type": "array"
+        },
+        "origin": {
+          "$ref": "#/$defs/_HtmlType",
+          "default": "\n\n\u2193 from {chat}"
+        },
+        "author": {
+          "$ref": "#/$defs/_HtmlType",
+          "default": "<b>{name}</b>\n"
+        }
+      },
+      "title": "Template",
+      "type": "object"
+    },
+    "_HtmlType": {
+      "type": "string"
+    },
+    "RouteKeys": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sources"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/ChatIdType"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "default": "forward"
+        },
+        "initial_posts": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Initial Posts",
+          "type": "integer"
+        },
+        "skip_tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Tags",
+          "type": "array"
+        },
+        "skip_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Patterns",
+          "type": "array"
+        },
+        "skip_link_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Link Patterns",
+          "type": "array"
+        },
+        "only_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Only Patterns",
+          "type": "array"
+        },
+        "replace_words": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "title": "Replace Words",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replace_patterns": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "type": "string"
+              },
+              "title": "Replace Patterns",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Template"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Route": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/RouteNameType"
+        },
+        "sources": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sources"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/ChatIdType"
+          },
+          "title": "Targets",
+          "type": "array"
+        },
+        "mode": {
+          "$ref": "#/$defs/Mode",
+          "default": "forward"
+        },
+        "initial_posts": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Initial Posts",
+          "type": "integer"
+        },
+        "skip_tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Tags",
+          "type": "array"
+        },
+        "skip_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Patterns",
+          "type": "array"
+        },
+        "skip_link_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Skip Link Patterns",
+          "type": "array"
+        },
+        "only_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Only Patterns",
+          "type": "array"
+        },
+        "replace_words": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "title": "Replace Words",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replace_patterns": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "propertyNames": {
+                "type": "string"
+              },
+              "title": "Replace Patterns",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "template": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Template"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "use": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "each": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RouteKeys"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minProperties": 1
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "session": {
+      "title": "Session",
+      "type": "string"
+    },
+    "routes": {
+      "items": {
+        "$ref": "#/$defs/Route"
+      },
+      "title": "Routes",
+      "type": "array"
+    },
+    "chats": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ChatIdType"
+      },
+      "title": "Chats",
+      "type": "object",
+      "propertyNames": {
+        "type": "string"
+      }
+    },
+    "defaults": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RouteKeys"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "presets": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "propertyNames": {
+        "type": "string"
+      },
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RouteKeys"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "session",
+    "routes"
+  ],
+  "title": "Config",
+  "type": "object"
+}

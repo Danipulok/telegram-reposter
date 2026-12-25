@@ -78,3 +78,9 @@ test *args:
 [doc("Run the benchmarks of `benchmarks/`")]
 bench:
     uv run pytest --codspeed benchmarks
+
+[group("schema")]
+[doc("Write the JSON Schema of the config file; the test suite fails while it is stale")]
+schema:
+    uv run python -m telegram_reposter.schema > schema/config.schema.json.new || { rm schema/config.schema.json.new; exit 1; }
+    mv schema/config.schema.json.new schema/config.schema.json
