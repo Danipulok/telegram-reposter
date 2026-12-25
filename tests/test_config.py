@@ -176,6 +176,28 @@ routes:
             id="routes-not-a-list",
         ),
         pytest.param(
+            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002]}\n"
+            "  - {name: echo, sources: {chats: [-1002, -1003]}, targets: [-1003]}\n"
+            "  - {name: none, sources: {}, targets: [-1003]}\n"
+            "  - {name: art, sources: {chats: [-1002], folders: [Art]}, targets: [-1003]}\n",
+            "Value error, a route has nothing to read when it lists no folder and every chat it lists is a target:"
+            " 'echo', 'none'",
+            id="routes-with-nothing-to-read",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  - name: news\n    sources: {chats: [-1001]}\n    targets: [-1002]\n"
+            "    mode: copy\n    template:\n      text: {{text}}\n",
+            'a value that starts with { or [ needs quotes, and a placeholder has one pair of braces, such as "{text}"\n'
+            '  in "{path}", line 8, column 14',
+            id="placeholder-without-quotes",
+        ),
+        pytest.param(
+            "session: 2026-02-30\nroutes: []\n",
+            "day 30 must be in range 1..28 for month 2 in year 2026; put the value in quotes if it is no date\n"
+            '  in "{path}", line 1, column 10',
+            id="impossible-date",
+        ),
+        pytest.param(
             "",
             "Input should be a valid dictionary or instance of Config",
             id="empty-file",

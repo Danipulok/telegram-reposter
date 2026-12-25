@@ -541,6 +541,7 @@ Forward new Telegram posts into other chats from your own account.
 positional arguments:
   COMMAND
     run       send each new post of the config's routes until stopped
+    check     check a config without logging in, and count its routes
 
 options:
   -h, --help  show this help message and exit
@@ -589,6 +590,64 @@ def test_a_config_error_is_one_line_per_problem(tmp_path: Path) -> None:
         cli.command(
             ["run", str(config)],
             environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        f"telegram-reposter: {config}: routes.1.name: Field required\n"
+        f"telegram-reposter: {config}: routes.1.targets.1: Input should be a valid integer,"
+        " unable to parse string as an integer"
+    )
+
+
+@pytest.mark.parametrize(
+    ("routes", "summary"),
+    [
+        pytest.param(
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1003]}\n",
+            "no problems, 1 route",
+            id="one-route",
+        ),
+        pytest.param(
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1003]}\n"
+            "  - {name: memes, sources: {folders: [Memes]}, targets: [-1004]}\n",
+            "no problems, 2 routes",
+            id="two-routes",
+        ),
+    ],
+)
+def test_check_counts_the_routes_without_the_app_or_a_login(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    routes: str,
+    summary: str,
+) -> None:
+    config: Path = tmp_path / "config.yaml"
+    config.write_text(
+        f"session: account\nroutes:\n{routes}",
+        encoding="utf-8",
+    )
+
+    cli.command(
+        ["check", str(config)],
+        environment={},
+    )
+
+    assert capsys.readouterr().out == f"{config}: {summary}\n"
+    assert list(tmp_path.iterdir()) == [config]
+
+
+def test_check_prints_each_problem_and_fails(tmp_path: Path) -> None:
+    config: Path = tmp_path / "config.yaml"
+    config.write_text(
+        "session: main\nroutes:\n  - {sources: {chats: [-1001]}, targets: [news]}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["check", str(config)],
+            environment={},
         )
 
     assert raised.value.code == (
