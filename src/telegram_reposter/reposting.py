@@ -16,7 +16,7 @@ from telegram_reposter.sending import REQUEST_ERRORS, Post
 
 if TYPE_CHECKING:
     import random
-    from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Collection, Iterable, Sequence
 
     import pyrogram
     from pyrogram import types
@@ -28,7 +28,14 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Reposting",
+    "Verdict",
     "add_reposting",
+    "album",
+    "chosen",
+    "fed_targets",
+    "is_post",
+    "start_after",
+    "verdicts",
 ]
 
 _logger = structlog.stdlib.get_logger(__name__)
@@ -47,7 +54,7 @@ class _Held:
 
 
 @dataclass(frozen=True, slots=True)
-class _Verdict:
+class Verdict:
     """What one route reading the chat says of a post: the rule that leaves it out, or `None` when it takes it."""
 
     resolved: ResolvedRoute
@@ -84,7 +91,7 @@ class Reposting:
         message: types.Message,
         /,
     ) -> None:
-        if message.chat is None or (chat_id := message.chat.id) not in self._read or not _is_post(message):
+        if message.chat is None or (chat_id := message.chat.id) not in self._read or not is_post(message):
             return
 
         if self._held is not None:
@@ -101,7 +108,7 @@ class Reposting:
     async def catch_up(self) -> None:
         """Queue what each chat posted after its targets' cursors, oldest first, then let the live posts through."""
         self._deliveries.keep_cursors(
-            {chat_id: _targets(chat_id, routes=self._routes).keys() for chat_id in self._read},
+            {chat_id: fed_targets(chat_id, routes=self._routes).keys() for chat_id in self._read},
         )
 
         for chat_id in sorted(self._read):
@@ -123,7 +130,7 @@ class Reposting:
         _logger.info("Reposting.catch_up.end", behind=sorted(self._behind))
 
     async def _catch_up_chat(self, chat_id: ChatIdType) -> None:
-        targets = _targets(chat_id, routes=self._routes)
+        targets = fed_targets(chat_id, routes=self._routes)
         if not targets:
             return
 
@@ -142,7 +149,7 @@ class Reposting:
             # Targets new to the chat with one `initial_posts` share one read of its history.
             initial_posts = resolved.route.initial_posts
             if initial_posts not in starts:
-                starts[initial_posts] = await _start_after(
+                starts[initial_posts] = await start_after(
                     self._client,
                     chat_id=chat_id,
                     initial_posts=initial_posts,
@@ -177,7 +184,7 @@ class Reposting:
     ) -> None:
         # `kurigram` hands a message over twice in a burst, and an album item by item: the first queued stops the rest.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/client.py#L1004-L1026
-        targets = _targets(chat_id, routes=self._routes)
+        targets = fed_targets(chat_id, routes=self._routes)
         if all(
             self._sender.is_handled(
                 chat_id=chat_id,
@@ -191,7 +198,7 @@ class Reposting:
         messages: list[types.Message] = [message]
         if message.media_group_id is not None:
             try:
-                messages = await _album(
+                messages = await album(
                     self._client,
                     chat_id=chat_id,
                     message_id=message.id,
@@ -235,42 +242,35 @@ class Reposting:
         if not pending:
             return
 
-        # The first route reading the chat that takes the post wins a target; a route that leaves it out says why.
-        verdicts: list[_Verdict] = []
-        for resolved in self._routes:
-            if chat_id not in resolved.chats or set(pending).isdisjoint(resolved.route.targets):
-                continue
+        said = verdicts(
+            chat_id,
+            messages=messages,
+            routes=self._routes,
+            targets=pending,
+        )
 
-            rule = refusal(resolved.route, messages=messages)
-            if rule is not None:
+        for verdict in said:
+            if verdict.rule is not None:
                 _logger.info(
                     "Reposting._put.skip",
                     chat_id=chat_id,
                     message_ids=list(message_ids),
-                    route=resolved.route.name,
-                    rule=rule,
+                    route=verdict.resolved.route.name,
+                    rule=verdict.rule,
                 )
 
-            verdict = _Verdict(
-                resolved=resolved,
-                rule=rule,
-            )
-
-            verdicts.append(verdict)
-
         for target in pending:
-            senders = [verdict for verdict in verdicts if target in verdict.resolved.route.targets]
-            chosen = next((verdict for verdict in senders if verdict.rule is None), senders[0])
+            winner = chosen(target, verdicts=said)
 
             post = Post(
                 chat_id=chat_id,
                 message_ids=message_ids,
                 target=target,
-                route=chosen.resolved.route,
+                route=winner.resolved.route,
                 moves_cursor=chat_id not in self._behind,
-                skipped=chosen.rule is not None,
+                skipped=winner.rule is not None,
                 anew=rewritten(
-                    chosen.resolved.route,
+                    winner.resolved.route,
                     messages=messages,
                     chance=self._chance,
                 ),
@@ -301,7 +301,8 @@ def add_reposting(
     return reposting
 
 
-def _is_post(message: types.Message) -> bool:
+def is_post(message: types.Message) -> bool:
+    """Whether `message` is a post a route reads: no service message, scheduled post or discussion copy."""
     if message.chat is None or message.empty or message.service is not None or message.scheduled:
         return False
 
@@ -310,7 +311,7 @@ def _is_post(message: types.Message) -> bool:
     return not (message.automatic_forward and message.chat.type is not enums.ChatType.PRIVATE)
 
 
-async def _start_after(
+async def start_after(
     client: pyrogram.Client,
     *,
     chat_id: ChatIdType,
@@ -351,7 +352,7 @@ async def _group(messages: AsyncIterator[types.Message]) -> AsyncGenerator[list[
     album: list[types.Message] = []
     album_id: int | None = None
     async for message in messages:
-        if not _is_post(message):
+        if not is_post(message):
             continue
 
         if album and (message.media_group_id is None or message.media_group_id != album_id):
@@ -365,12 +366,13 @@ async def _group(messages: AsyncIterator[types.Message]) -> AsyncGenerator[list[
         yield album
 
 
-async def _album(
+async def album(
     client: pyrogram.Client,
     *,
     chat_id: ChatIdType,
     message_id: int,
 ) -> list[types.Message]:
+    """Every item of the album holding the message `message_id`."""
     # `get_messages` waits out a flood wait of any length, which would stop every chat on the one worker.
     #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/messages/get_messages.py#L242
     async with asyncio.timeout(client.sleep_threshold):
@@ -380,11 +382,40 @@ async def _album(
         )
 
 
-def _targets(
+def verdicts(
+    chat_id: ChatIdType,
+    *,
+    messages: Sequence[types.Message],
+    routes: Sequence[ResolvedRoute],
+    targets: Collection[ChatIdType],
+) -> list[Verdict]:
+    """What each route reading `chat_id` and sending to one of `targets` says of the post made of `messages`."""
+    return [
+        Verdict(
+            resolved=resolved,
+            rule=refusal(resolved.route, messages=messages),
+        )
+        for resolved in routes
+        if chat_id in resolved.chats and not set(targets).isdisjoint(resolved.route.targets)
+    ]
+
+
+def chosen(
+    target: ChatIdType,
+    *,
+    verdicts: Sequence[Verdict],
+) -> Verdict:
+    """The verdict that decides `target`: the first route sending there that takes the post, else the first one."""
+    senders = [verdict for verdict in verdicts if target in verdict.resolved.route.targets]
+    return next((verdict for verdict in senders if verdict.rule is None), senders[0])
+
+
+def fed_targets(
     chat_id: ChatIdType,
     *,
     routes: Sequence[ResolvedRoute],
 ) -> dict[ChatIdType, ResolvedRoute]:
+    """Each target a route reading `chat_id` sends to, with the first such route."""
     # Two routes reading one chat may share a target, which still gets the post once.
     targets: dict[ChatIdType, ResolvedRoute] = {}
     for resolved in routes:

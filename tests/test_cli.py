@@ -1,6 +1,8 @@
 import asyncio
+import io
 import logging
 import re
+import sqlite3
 import sys
 from collections.abc import AsyncGenerator, Collection, Mapping
 from dataclasses import dataclass
@@ -288,6 +290,93 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     assert (tmp_path / "account.deliveries.sqlite").is_file()
 
 
+def test_explain_prints_what_run_does_with_the_post_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = _write_config(tmp_path)
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    client.get_messages.return_value = _channel_post(-1002, message_id=7)
+
+    cli.command(
+        ["explain", str(config), "https://t.me/c/2/7"],
+        environment=_ENVIRONMENT,
+    )
+
+    assert capsys.readouterr().out == snapshot("""\
+to -1003, route 'news': forwards it
+  delivery: not handled yet
+""")
+
+    client.get_messages.assert_awaited_once_with(message_ids="https://t.me/c/2/7")
+    client.invoke.assert_not_awaited()
+    client.add_handler.assert_not_called()
+
+
+def test_explain_prints_an_emoji_to_a_stdout_in_a_code_page_without_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    config = _write_config(tmp_path)
+    written = io.BytesIO()
+    stdout = io.TextIOWrapper(
+        written,
+        encoding="cp1252",
+    )
+
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+    monkeypatch.setattr(cli, "explain", AsyncMock(return_value="Big sale \U0001f525"))
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    cli.command(
+        ["explain", str(config), "https://t.me/c/2/7"],
+        environment=_ENVIRONMENT,
+    )
+
+    assert written.getvalue().decode() == "Big sale \U0001f525\n"
+
+
+def test_explain_refuses_what_is_no_link_to_a_post(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
+
+    client.get_messages.side_effect = ValueError("Invalid message link.")
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["explain", str(_write_config(tmp_path)), "https://example.com/7"],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == snapshot(
+        "telegram-reposter: https://example.com/7 is not a link to a post, such as https://t.me/channel/123"
+    )
+
+    client.__aexit__.assert_awaited_once()
+
+
 def test_a_stop_during_the_catch_up_sends_what_it_queued_and_leaves_the_rest_for_the_next_start(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -450,6 +539,65 @@ def test_a_failed_start_prints_one_message(
     assert raised.value.code == message.replace("{session_file}", str(tmp_path / "account.session"))
 
 
+@pytest.mark.parametrize(
+    ("command", "link"),
+    [
+        pytest.param("run", [], id="run"),
+        pytest.param("explain", ["https://t.me/c/2/7"], id="explain"),
+    ],
+)
+def test_a_session_another_process_holds_stops_the_start_with_one_message(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+    *,
+    command: str,
+    link: list[str],
+) -> None:
+    locked = sqlite3.OperationalError("database is locked")
+    locked.sqlite_errorcode = sqlite3.SQLITE_BUSY
+
+    client.__aenter__.side_effect = locked
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    config = _write_config(tmp_path)
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            [command, str(config), *link],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        f"telegram-reposter: the session or deliveries file of {config} is locked by another telegram-reposter"
+        " or another program; stop it first"
+    )
+
+
+def test_another_database_error_at_start_is_not_taken_for_a_held_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    broken = sqlite3.OperationalError("disk I/O error")
+    broken.sqlite_errorcode = sqlite3.SQLITE_IOERR
+
+    client.__aenter__.side_effect = broken
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    with pytest.raises(sqlite3.OperationalError, match=r"^disk I/O error$"):
+        cli.command(
+            ["run", str(_write_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+
 def test_a_chat_the_account_has_none_with_stops_the_start_with_one_message(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -542,6 +690,7 @@ positional arguments:
   COMMAND
     run       send each new post of the config's routes until stopped
     check     check a config without logging in, and count its routes
+    explain   say what run does with one post, and send nothing
 
 options:
   -h, --help  show this help message and exit
