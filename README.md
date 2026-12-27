@@ -38,6 +38,7 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
    ```
 
    - `session`: a name of letters, digits, `_` or `-`; the login is kept in `<session>.session` beside the config. Keep that file private: it is your logged-in account.
+   - `postgres`: leave it out to keep the deliveries in a file beside the config; see [Keep the deliveries on a PostgreSQL server](#keep-the-deliveries-on-a-postgresql-server).
    - `routes`: each route has a `name`, `sources`, `targets` and, if you want, a `mode`, `initial_posts`, the filters, the replacements and the template below. The `name` is your label for the route, shown in the logs.
    - `sources.chats`: ids of the chats to read: channels, groups, private chats. `sources.folders`: names of your chat folders, written exactly as Telegram shows them, capital letters included; every chat added to them one by one is read, except one you have left. A folder that picks chats by type or excludes some (muted, read, archived) makes it refuse to start, and so does a name no folder has or two folders share.
    - `targets`: chat ids every new post goes to, unless a filter below leaves it out.
@@ -99,7 +100,7 @@ The first start prints the banner of `kurigram`, the Telegram library it uses, t
 
 It runs until you stop it with Ctrl+C, or with `SIGTERM` as a service manager does; either still sends the posts already received before it exits, except the posts of a target Telegram asked it to wait for, or whose send lost the connection: those are sent at the next start, and `Sender._deliver.drop` is logged for each. The post that lost the connection while one of its messages was out is the one exception: that message may have arrived, so the post is left out. A post sent as several messages that was halfway out when the wait came is not sent again, so its last messages are missing, and `Sender._deliver.drop_partial` is logged. A post of a chat that restricts forwarding has its files downloaded and uploaded again before it is sent, which can take long for large videos; a second Ctrl+C stops once the parts of the file already on their way are sent, without waiting for the rest. A stop before `Reposting.catch_up.end` leaves the rest of what came while it was stopped, and the new posts waiting behind it, for the next start, except in a chat it had not read before this start: what came there meanwhile may be left out, as `initial_posts` says. Folders are read again each time Telegram reports a change to them, and every 10 minutes, since a report missed while the connection was down never comes again. The account's chats are read again only when the chats of a folder changed, or a chat in one is not read yet, such as one the account left. A chat added to a folder then gets its newest `initial_posts` posts at each target it did not go to before, as a new chat does at start, and the new posts of every chat wait behind them; a chat taken out stops going to a target once no folder or `sources.chats` of a route sending there lists it. If a folder is renamed, deleted or turned into one that picks chats by type, every chat stays read as before and `FolderWatch._reread.error` is logged. Run only one `telegram-reposter` per session file: a second one on the same file stops with `the session or deliveries file of <config> is locked by another telegram-reposter or another program; stop it first`.
 
-It keeps which post went to which target, and how far it read each chat for each target, in `<session>.deliveries.sqlite` beside the config, so a post is sent to a target once, also across a restart. Stop it first, then delete that file, and the `-wal` and `-shm` files beside it if there are any, to forget both: each chat is then read as new at the next start, as `initial_posts` says, and a post Telegram hands over again after that is sent again.
+It keeps which post went to which target, and how far it read each chat for each target, in `<session>.deliveries.sqlite` beside the config, or on a PostgreSQL server as [below](#keep-the-deliveries-on-a-postgresql-server) says, so a post is sent to a target once, also across a restart. Stop it first, then delete that file, and the `-wal` and `-shm` files beside it if there are any, or drop the schema on the server (`DROP SCHEMA "<session>" CASCADE;`), to forget both: each chat is then read as new at the next start, as `initial_posts` says, and a post Telegram hands over again after that is sent again.
 
 It logs these events, and `kurigram` logs its own lines, such as a reconnect, with the time:
 
@@ -118,6 +119,61 @@ It logs these events, and `kurigram` logs its own lines, such as a reconnect, wi
 - `Sender._attempt.lost`: a send timed out or lost the connection, and the post is sent again as it was in 10 seconds, with `Sender._deliver.retry`. This one also prints the traceback.
 - `Sender._attempt.error`: a target refused a post (you cannot write there, or the send timed out or lost the connection six times), and the other targets still get it; or a post `replace_*` changed, or one of a chat that restricts forwarding, has media that cannot be sent as a new message, and no target gets it; or the file of a post from such a chat could not be downloaded or uploaded for a target, and that target does not get it. This one also prints the traceback.
 - `Reposting._take.error`: a new album could not be read, or was deleted, and its next item tries again. This one also prints the traceback.
+
+## Keep the deliveries on a PostgreSQL server
+
+Keep the deliveries on a PostgreSQL server instead of the file beside the config when you want to back them up with a server you already run, or read them with SQL. The login stays in `<session>.session` beside the config either way, so keep that file. To set it up:
+
+1. Install it with the `postgres` extra, which adds the `psycopg` driver. Run this over the install above; it keeps your config, session file and deliveries:
+
+   ```sh
+   uv tool install --python 3.14 --exclude-newer "7 days" 'telegram-reposter[postgres] @ git+https://github.com/Danipulok/telegram-reposter'
+   ```
+
+2. Put the server in the config as a [connection string](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING). Keep the password out of the config, in a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html) or in `PGPASSWORD`, which the driver reads. [Run as a service](#run-as-a-service) does not see your shell's `PGPASSWORD`, so for the service use the password file, which it reads since it runs as you:
+
+   ```yaml
+   postgres: postgresql://reposter@db.example.com/reposter?sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt
+   ```
+
+   The two settings at the end make it refuse to connect without TLS and check the server's certificate against the certificate authorities in that file, so nobody between you and a server on another machine can pose as it. That is the system's list of authorities on Debian and Ubuntu, and on macOS it is `/etc/ssl/cert.pem`. `sslrootcert=system` fails here, since the driver the extra installs brings its own OpenSSL, which does not read the system's list. A server whose certificate comes from your own authority takes the path of that authority's certificate instead, and a server on the same machine needs neither ([SSL support](https://www.postgresql.org/docs/current/libpq-ssl.html#LIBPQ-SSL-PROTECTION)).
+
+   Connect to the server itself or to a pooler in session mode, not to a pooler in transaction mode such as PgBouncer's `pool_mode = transaction`: the lock below holds for a whole connection, which [such a pooler does not keep](https://www.pgbouncer.org/features.html). `check` does not read this value; `run` and `explain` do, and stop with one line if it is no connection string.
+
+It keeps two tables in a schema named after `session`:
+
+- `deliveries`: one row per post and target, with `chat_id`, `message_id`, `target_id` and `status`, one of `sending`, `sent`, `failed` or `skipped`, as the `delivery:` line of [Explain a post](#explain-a-post) describes them.
+- `cursors`: one row per chat and target, with `chat_id`, `target_id` and `message_id`, the newest post read in that chat for that target.
+
+It creates the schema at the first start, so the server user needs the right to create a schema in that database (`GRANT CREATE ON DATABASE reposter TO reposter;`), unless the schema already exists and the server user owns it. A schema of that name made by another user, or a table in it that another user owns, stops it with one line, so it never reads a history it did not write; to hand one over, stop every `run` on that schema first, so none is left holding a post it can no longer record, then run these as a superuser, such as `postgres`, since its tables keep their owner when the schema changes hands and a plain owner may give an object only to a role it belongs to:
+
+```sql
+ALTER SCHEMA "<session>" OWNER TO reposter;
+ALTER TABLE "<session>".deliveries OWNER TO reposter;
+ALTER TABLE "<session>".cursors OWNER TO reposter;
+```
+
+The start checks only who owns the schema and its tables: a superuser, a role that is a member of `reposter`, and any other role granted a right on a table can still change what it sends, the last through a trigger too. After a handover, check all three in `psql`:
+
+- `\dp "<session>".*` lists the rights on the tables: each line other than `reposter=` names a role with a grant, and a line starting with `=` is a grant to every role, `PUBLIC`.
+- `SELECT member::regrole FROM pg_auth_members WHERE roleid = 'reposter'::regrole;` lists the members of `reposter`, which `\dp` does not show.
+- `\d "<session>".*` lists a trigger under `Triggers:`.
+
+Then take back what you find, writing `PUBLIC` for the `=` line:
+
+```sql
+REVOKE ALL ON ALL TABLES IN SCHEMA "<session>" FROM <role>;
+REVOKE reposter FROM <member>;
+DROP TRIGGER <trigger> ON "<session>".deliveries;
+```
+
+Each account on one server needs its own `session` name, of at most 63 bytes, the longest schema name the server keeps by default: a second start on a schema already in use stops with `another telegram-reposter uses the PostgreSQL schema '<session>'`. A run whose machine dropped off the network frees its schema within about two minutes on a direct connection to a server that [supports `tcp_user_timeout`](https://www.postgresql.org/docs/current/runtime-config-connection.html#GUC-TCP-USER-TIMEOUT), such as one on Linux; on a Windows server, a machine lost while a reply is on its way holds the schema until the server's system gives up on the connection. Behind a pooler, the pooler's own keepalive decides when. A new `session` name starts an empty schema; to keep what the old one knew, stop it, rename `<session>.session` beside the config to the new name so it needs no new login, and rename the schema too, in double quotes:
+
+```sql
+ALTER SCHEMA "old-name" RENAME TO "new-name";
+```
+
+A switch from SQLite starts empty too: nothing moves over from `<session>.deliveries.sqlite`, so each chat is read as new at the next start, as `initial_posts` says. To go back to the file, stop it, take the `postgres` key out of the config, and delete `<session>.deliveries.sqlite` with the `-wal` and `-shm` files beside it if there are any, since the old file still holds how far each chat was read when PostgreSQL took over and would send again every post sent since. Nothing moves back from the server either, so each chat is then read as new, as `initial_posts` says: with `0` the posts that came while it was stopped are left out, and above `0` the newest posts are sent again, even those PostgreSQL already sent. A server it cannot reach, or a connection lost while it runs, stops it with one line starting with `PostgreSQL:`; it does not reconnect, and the next start reads again what it had not recorded. A query that runs more than a minute, or waits that long on a lock another session holds, such as an `ALTER TABLE` left open in `psql`, stops it the same way.
 
 ## Explain a post
 
@@ -179,6 +235,8 @@ docker compose up -d
 The first command builds the image from the newest code on `main`, then asks for the login as [Run](#run) says; once it logs `Reposting.catch_up.end`, stop it with Ctrl+C. The second runs it in the background, and starts it again after a crash or a reboot. `docker compose logs -f` shows its log, and `docker compose stop` stops it, giving it 90 seconds to send the posts it already received. The other commands run the same way, from inside `data`: `docker compose run --rm reposter check config.yaml`.
 
 To run a release or a branch instead of `main`, add `REPOSTER_REF=<its name>` to `.env`. To update it, or to start the code `REPOSTER_REF` names, build the image again and restart it: `docker compose up -d --build`.
+
+The image comes with the `postgres` extra, so [Keep the deliveries on a PostgreSQL server](#keep-the-deliveries-on-a-postgresql-server) needs no install step there. The container does not see your shell's `PGPASSWORD` or your home folder, so put the password in a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html) in `data`, readable only by you, and name it in the connection string: `postgres: postgresql://reposter@db.example.com/reposter?passfile=/data/pgpass&sslmode=verify-full&sslrootcert=/etc/ssl/certs/ca-certificates.crt`.
 
 ## Develop
 

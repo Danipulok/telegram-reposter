@@ -21,7 +21,7 @@ from pyrogram.errors import (
 from structlog.testing import capture_logs
 
 from telegram_reposter.config import Mode, Route, Sources
-from telegram_reposter.deliveries import Deliveries, Status
+from telegram_reposter.deliveries import Deliveries, Status, StoreError
 from telegram_reposter.formatted import FormattedText
 from telegram_reposter.rewriting import Item
 from telegram_reposter.sending import Limits, Post, Sender, read_limits
@@ -539,6 +539,29 @@ async def test_a_post_taken_out_moves_no_cursor_after_another_sharing_its_messag
     )
 
     assert cursor is None
+
+
+async def test_a_store_error_a_handler_meets_ends_the_run_though_kurigram_only_logs_it(
+    client: MagicMock,
+    deliveries: Deliveries,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lost = StoreError("PostgreSQL: server closed the connection unexpectedly")
+    monkeypatch.setattr(deliveries, "status", MagicMock(side_effect=lost))
+
+    with pytest.RaisesGroup(pytest.RaisesExc(StoreError, check=lambda error: error is lost)):
+        async with Sender.open(
+            client,
+            deliveries=deliveries,
+            limits=_LIMITS,
+        ) as sender:
+            # `kurigram` only logs the handler's error, which the sender's workers raise again.
+            with pytest.raises(StoreError):
+                sender.is_handled(
+                    chat_id=_SOURCE_ID,
+                    message_id=7,
+                    target=-2001,
+                )
 
 
 async def test_the_account_sends_one_post_at_a_time_across_targets(

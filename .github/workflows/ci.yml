@@ -89,12 +89,15 @@ jobs:
       matrix:
         # Canonical: `requires-python` and the classifiers in `pyproject.toml`, keep in sync.
         python-version: ["3.14", "3.15"]
+
+        # Only Linux runners start the Linux container the PostgreSQL tests need; elsewhere they skip.
         system:
-          - { runner: ubuntu-latest, suffix: "" }
-          - { runner: windows-latest, suffix: " on Windows" }
+          - { runner: ubuntu-latest, suffix: "", pytest-options: "--require-postgres" }
+          - { runner: windows-latest, suffix: " on Windows", pytest-options: "" }
 
     env:
       UV_PYTHON: ${{ matrix.python-version }}
+      PYTEST_ADDOPTS: ${{ matrix.system.pytest-options }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

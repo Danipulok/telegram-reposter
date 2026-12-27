@@ -4,8 +4,7 @@ import re
 from collections import Counter
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import replace
-from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from unittest.mock import MagicMock, _Call, call
 
 import pytest
@@ -22,6 +21,9 @@ from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sending import Limits, Sender
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
+
+if TYPE_CHECKING:
+    from tests.conftest import StoreOpener
 
 _SOURCE_ID: Final[int] = -1001
 _OTHER_SOURCE_ID: Final[int] = -1002
@@ -290,42 +292,45 @@ def _sent(client: MagicMock) -> dict[ChatIdType, Counter[int]]:
 
 async def test_a_message_handed_over_again_is_sent_once_also_after_a_restart(
     client: MagicMock,
-    deliveries: Deliveries,
-    store_file: Path,
+    open_store: StoreOpener,
 ) -> None:
+    # A real chat id passes 32 bits, so a store column too narrow for it fails here.
+    real_chat_id: int = -1001234567890
     other = _route(
         "other",
-        chats=frozenset({_OTHER_SOURCE_ID}),
-        targets=(-2003,),
+        chats=frozenset({real_chat_id}),
+        targets=(-1009876543210,),
     )
 
     # One id in two chats, and two ids in one chat, are different posts; the burst repeats 7.
-    await _hand_over(
-        client,
-        routes=[_NEWS, other],
-        deliveries=deliveries,
-        messages=[
-            _message(_SOURCE_ID, message_id=7),
-            _message(_OTHER_SOURCE_ID, message_id=7),
-            _message(_SOURCE_ID, message_id=8),
-            _message(_SOURCE_ID, message_id=7),
-        ],
-    )
+    with open_store() as deliveries:
+        await _hand_over(
+            client,
+            routes=[_NEWS, other],
+            deliveries=deliveries,
+            messages=[
+                _message(_SOURCE_ID, message_id=7),
+                _message(real_chat_id, message_id=7),
+                _message(_SOURCE_ID, message_id=8),
+                _message(_SOURCE_ID, message_id=7),
+            ],
+        )
 
-    with Deliveries.open(store_file) as restarted:
+    with open_store() as restarted:
         await _hand_over(
             client,
             routes=[_NEWS, other],
             deliveries=restarted,
             messages=[
                 _message(_SOURCE_ID, message_id=7),
+                _message(real_chat_id, message_id=7),
                 _message(_SOURCE_ID, message_id=9),
             ],
         )
 
     assert _sent(client) == {
         _SOURCE_ID: {7: 2, 8: 2, 9: 2},
-        _OTHER_SOURCE_ID: {7: 1},
+        real_chat_id: {7: 1},
     }
 
 

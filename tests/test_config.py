@@ -81,6 +81,7 @@ routes:
                     "template": None,
                 },
             ],
+            "postgres": None,
             "chats": {},
         }
     )
@@ -263,6 +264,7 @@ def test_the_example_config_loads() -> None:
 
     assert config.model_dump() == {
         "session": "main",
+        "postgres": None,
         "routes": (
             {
                 "name": "news",
