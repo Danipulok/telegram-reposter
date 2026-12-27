@@ -29,9 +29,26 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-just
+      - uses: $/.github/actions/setup-just
       - run: just install-lint
       - run: just lint
+
+  links:
+    name: Links
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: just@1.45.0,lychee@0.24.2
+
+      - run: just links
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   typecheck:
     name: Typecheck
@@ -42,7 +59,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-just
+      - uses: $/.github/actions/setup-just
       - run: just install-typecheck
       - run: just typecheck
 
@@ -69,6 +86,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-just
+      - uses: $/.github/actions/setup-just
       - run: just install-tests
       - run: just test
