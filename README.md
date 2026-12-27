@@ -139,6 +139,10 @@ The first line names the route that decides the target and what it does: leaves 
 - `never handled, and no start will read it: this target read the chat past it`: `run` read the chat past this post for the target and kept no record of it, so it never sends it there. Most often the target's first start skipped it, as `initial_posts` says; an album `run` could not read at the time, which logs `Reposting._take.error`, lands here too.
 - `not handled yet, but as things stand this target's first start skips ...`: `run` has not read the chat for this target yet, and its first start gets only the newest `initial_posts` posts, which this one is not among now. With `initial_posts` above 0, if newer posts are deleted before that start, this one can move back among the newest `initial_posts`, and then `run` sends it.
 
+## Run as a service
+
+[`docs/service`](https://github.com/Danipulok/telegram-reposter/blob/main/docs/service/README.md) holds a systemd user unit that runs `run` in the background on Linux, one copy per config, and says how to set it up.
+
 ## Develop
 
 You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`just`](https://just.systems/man/en/packages.html).
