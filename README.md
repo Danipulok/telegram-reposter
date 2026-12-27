@@ -81,6 +81,14 @@ To update it to the newest version, run `uv tool upgrade telegram-reposter`; to 
 
    The first line of `config.example.yaml` points your editor at the config's [JSON Schema](https://github.com/Danipulok/telegram-reposter/blob/main/schema/config.schema.json): with a YAML plugin built on `yaml-language-server`, such as Red Hat's YAML extension for VS Code, the editor completes each key and marks a wrong one as you type. For a config you made before, copy that line to its top. It checks `defaults`, each preset and each route on its own, so a route that ends up with no `targets` once its presets are added, or with `sources`, `replace_words` or `replace_patterns` set to `null` and filled by no other layer, looks fine there, and the reposter refuses it at start.
 
+## Check a config
+
+```sh
+telegram-reposter check ~/reposter/config.yaml
+```
+
+It reads the config the way `run` does, but logs in to nothing and needs no `TELEGRAM_API_ID` or `TELEGRAM_API_HASH`. If the file is fine, it prints its path and `no problems, 2 routes` and exits with status 0. Otherwise it prints each problem on its own line, as `run` does, and exits with status 1. Whether each chat and folder exists, and whether your account can read it or post to it, is checked only by `run`, since that needs a login.
+
 ## Run
 
 ```sh
