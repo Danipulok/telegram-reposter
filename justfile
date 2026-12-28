@@ -72,7 +72,7 @@ links:
     git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --include-fragments
 
 [group("check")]
-[doc("Run every check CI runs except the links, which need the network")]
+[doc("Run every check CI runs except the links and the images, which need the network or Docker")]
 ci: lint typecheck test
 
 [group("test")]
@@ -92,6 +92,21 @@ bench:
 schema:
     uv run python -m telegram_reposter.schema > schema/config.schema.json.new || { rm schema/config.schema.json.new; exit 1; }
     mv schema/config.schema.json.new schema/config.schema.json
+
+# The build context's `.git` is a pointer file in a linked worktree, so the version is passed in.
+[group("docker")]
+[doc("Build the container image from this tree, and check it starts")]
+image:
+    docker build --build-arg VERSION="$(uvx --from hatch==1.16.5 hatch version)" --tag telegram-reposter:local .
+    docker run --rm telegram-reposter:local --version
+
+# Compose reads the two credentials before it builds, so it is given stand-ins.
+[group("docker")]
+[doc("Build the image as `compose.yaml` does, from the git URL at a pushed commit, and check it starts")]
+[positional-arguments]
+image-git ref:
+    REPOSTER_REF="$1" TELEGRAM_API_ID=0 TELEGRAM_API_HASH=0 docker compose build
+    docker run --rm telegram-reposter:local --version
 
 [group("release")]
 [doc("Print the notes of the commits since the last release (a pre-release does not count)")]

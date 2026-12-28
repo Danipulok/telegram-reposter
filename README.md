@@ -146,6 +146,40 @@ The first line names the route that decides the target and what it does: leaves 
 
 [`docs/service`](https://github.com/Danipulok/telegram-reposter/blob/main/docs/service/README.md) holds a systemd user unit that runs `run` in the background on Linux, one copy per config, and says how to set it up.
 
+## Run in Docker
+
+You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose. Make a folder of its own, with a `data` folder in it, and download `compose.yaml` there:
+
+```sh
+mkdir -p ~/reposter-docker/data
+cd ~/reposter-docker
+curl -O https://raw.githubusercontent.com/Danipulok/telegram-reposter/main/compose.yaml
+```
+
+Put your config in `data/config.yaml`, set up as [Set up](#set-up) says; the session file and `<session>.deliveries.sqlite` are kept beside it. On Linux, first write your account's ids into a file named `.env` beside `compose.yaml`, so the reposter can write into `data`; without them, an account whose id is not 1000 sees `sqlite3.OperationalError: unable to open database file` at the first start:
+
+```sh
+echo "REPOSTER_USER=$(id -u):$(id -g)" >> .env
+```
+
+Then add the `api_id` and `api_hash` of your app to `.env`, and keep it private:
+
+```text
+TELEGRAM_API_ID=your api_id
+TELEGRAM_API_HASH=your api_hash
+```
+
+Log in once in a terminal, then start it in the background:
+
+```sh
+docker compose run --rm reposter
+docker compose up -d
+```
+
+The first command builds the image from the newest code on `main`, then asks for the login as [Run](#run) says; once it logs `Reposting.catch_up.end`, stop it with Ctrl+C. The second runs it in the background, and starts it again after a crash or a reboot. `docker compose logs -f` shows its log, and `docker compose stop` stops it, giving it 90 seconds to send the posts it already received. The other commands run the same way, from inside `data`: `docker compose run --rm reposter check config.yaml`.
+
+To run a release or a branch instead of `main`, add `REPOSTER_REF=<its name>` to `.env`. To update it, or to start the code `REPOSTER_REF` names, build the image again and restart it: `docker compose up -d --build`.
+
 ## Develop
 
 You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/) and [`just`](https://just.systems/man/en/packages.html).

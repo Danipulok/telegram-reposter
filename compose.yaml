@@ -1,0 +1,30 @@
+# Download this file into a folder of its own; `README.md` says what goes beside it.
+services:
+  reposter:
+    build:
+      context: https://github.com/Danipulok/telegram-reposter.git#${REPOSTER_REF:-main}
+      args:
+        # A git context drops `.git` without it, and the version is read from there:
+        #  https://github.com/docker/docs/blob/5103ce13ce3cd0bf242f0bc278d2fe2f50e21e60/content/manuals/build/concepts/context.md?plain=1#L297-L302
+        BUILDKIT_CONTEXT_KEEP_GIT_DIR: 1
+
+    # Without it, Compose first tries to pull this local name from a registry and prints `pull access denied`:
+    #  https://github.com/docker/docs/blob/5103ce13ce3cd0bf242f0bc278d2fe2f50e21e60/content/reference/compose-file/build.md?plain=1#L26-L28
+    image: telegram-reposter:local
+    pull_policy: never
+    user: ${REPOSTER_USER:-1000:1000}
+
+    # As process 1 the reposter ignores a stop until its own handler is set, so a stop while it starts waits out the grace period:
+    #  https://github.com/docker/docs/blob/5103ce13ce3cd0bf242f0bc278d2fe2f50e21e60/content/reference/compose-file/container-spec.md?plain=1#L673
+    init: true
+
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:?set TELEGRAM_API_ID in .env}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:?set TELEGRAM_API_HASH in .env}
+
+    volumes:
+      - ./data:/data
+
+    # The time `run` gets to send the posts already received, as the systemd unit allows.
+    stop_grace_period: 90s
+    restart: unless-stopped
