@@ -1,0 +1,73 @@
+/* A step heading opens with a line, so the steps of a page stand apart. */
+.md-typeset h2 {
+  margin-top: 1.6em;
+  padding-top: 0.8em;
+  border-top: 1px solid var(--md-default-fg-color--lightest);
+}
+
+/* The home page opens with a large title and its one-line pitch. */
+.md-typeset .hero {
+  text-align: center;
+  padding: 2.5rem 0 1.5rem;
+}
+
+.md-typeset .hero h1 .headerlink {
+  position: absolute;
+}
+
+.md-typeset .hero h1 {
+  font-size: 2.8rem;
+  font-weight: 700;
+  margin-bottom: 0.6rem;
+}
+
+.md-typeset .hero > p:first-of-type {
+  font-size: 1.45rem;
+  line-height: 1.4;
+  color: var(--md-default-fg-color);
+}
+
+.md-typeset .hero > p {
+  max-width: 38rem;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.md-typeset .hero .md-button {
+  margin: 0.4rem 0.3rem;
+}
+
+/* The header title is a link home, so it keeps the header's colour. */
+.md-header__title {
+  color: inherit;
+}
+
+/* On a wide screen a name in a table breaks only where it has no room at all, not between any two letters as the theme allows. */
+@media screen and (min-width: 45em) {
+  .md-typeset td code {
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+}
+
+/* A sample of program output marked `.wrap` wraps its long lines, so their ends stay visible. */
+.md-typeset .wrap pre > code {
+  white-space: pre-wrap;
+}
+
+/* On a phone a table inside a list step is narrower than the page, so its columns drop the theme's 5rem minimum and keep less padding. */
+@media screen and (max-width: 44.984375em) {
+  .md-typeset li table:not([class]) th {
+    min-width: 0;
+  }
+
+  .md-typeset li table:not([class]) :is(td, th) {
+    padding-left: 0.8em;
+    padding-right: 0.8em;
+  }
+}
+
+/* The copy button is clear without hovering, which a phone cannot do; hover and focus keep the theme colour. */
+.md-code__button {
+  color: var(--md-default-fg-color--light);
+}

@@ -28,10 +28,6 @@ A release is one pushed tag. The version comes from the tag (`v0.2.0` builds `0.
 
 3. Watch the `Release` run on the Actions page; it ends with the release on <https://github.com/Danipulok/telegram-reposter/releases>.
 
-## After the first release
-
-Once the first version has been on PyPI for a week, change the install command in the README's Install section to the PyPI name, `uv tool install --python 3.14 --exclude-newer "7 days" telegram-reposter`, and drop `git` from what it asks for. Until then that command finds nothing: `--exclude-newer "7 days"` hides every upload younger than a week, the first one included.
-
 ## Trying the build
 
 To try the build without releasing, open a pull request that changes the workflow, the `justfile`, `pyproject.toml` or `cliff.toml`, or run the `Release` workflow by hand from the Actions page: both build and check the wheel, and upload nothing.

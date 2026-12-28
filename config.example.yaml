@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Danipulok/telegram-reposter/main/schema/config.schema.json
-# Every key is explained in https://github.com/Danipulok/telegram-reposter#set-up
+# Every key is explained in https://danipulok.github.io/telegram-reposter/configuration/
 session: main
 
 # Names for chat ids, so a route says `*art_feed` instead of a number. The

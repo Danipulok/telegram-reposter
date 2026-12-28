@@ -1,0 +1,66 @@
+[project]
+site_name = "telegram-reposter"
+site_description = "Forward new Telegram posts into other chats from your own account"
+site_url = "https://danipulok.github.io/telegram-reposter/"
+repo_url = "https://github.com/Danipulok/telegram-reposter"
+repo_name = "Danipulok/telegram-reposter"
+edit_uri = "edit/main/docs/"
+copyright = "Copyright &copy; 2026-present Danipulok"
+watch = ["README.md"]
+extra_css = ["stylesheets/extra.css"]
+nav = [
+  { "Home" = "index.md" },
+  { "Install" = "install.md" },
+  { "Set up" = "setup.md" },
+  { "Run" = "run.md" },
+  { "Configuration" = "configuration.md" },
+  { "Explain a post" = "explain.md" },
+  { "Run as a service" = "service/README.md" },
+  { "Run in Docker" = "docker.md" },
+  { "PostgreSQL" = "postgres.md" },
+  { "Contributing" = "contributing.md" },
+]
+
+[project.theme]
+custom_dir = "overrides"
+icon.logo = "lucide/send"
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "content.tabs.link",
+  "navigation.footer",
+  "navigation.instant",
+  "navigation.top",
+  "navigation.tracking",
+]
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme)"
+toggle.icon = "lucide/sun-moon"
+toggle.name = "Switch to light mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: light)"
+scheme = "default"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+media = "(prefers-color-scheme: dark)"
+scheme = "slate"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to system preference"
+
+[project.plugins.search]
+enabled = false
+
+[project.markdown_extensions]
+admonition = {}
+attr_list = {}
+md_in_html = {}
+pymdownx.details = {}
+pymdownx.emoji.emoji_index = "zensical.extensions.emoji.twemoji"
+pymdownx.emoji.emoji_generator = "zensical.extensions.emoji.to_svg"
+pymdownx.tabbed.alternate_style = true
+toc.permalink = true
+pymdownx.snippets.check_paths = true

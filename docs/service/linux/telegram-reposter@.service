@@ -1,5 +1,5 @@
 # Runs `telegram-reposter run` for `<instance>.yaml` in the `telegram-reposter` folder of your config directory.
-#  Setup: `docs/service/README.md`.
+#  Setup: https://danipulok.github.io/telegram-reposter/service/
 
 [Unit]
 Description=Repost Telegram posts for %i
