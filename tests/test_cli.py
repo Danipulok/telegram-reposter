@@ -4,7 +4,7 @@ import logging
 import re
 import sqlite3
 import sys
-from collections.abc import AsyncGenerator, Collection, Mapping
+from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -25,14 +25,15 @@ from pyrogram.errors import (
     SessionExpired,
     SessionRevoked,
 )
-from pyrogram.handlers import MessageHandler
+from pyrogram.handlers import MessageHandler, RawUpdateHandler
 from structlog.testing import capture_logs
 
-from telegram_reposter import cli, sources
+from telegram_reposter import cli, following, sources
 from telegram_reposter.client import TelegramApp
 from telegram_reposter.config import Mode
 from telegram_reposter.deliveries import Deliveries
 from telegram_reposter.reposting import Reposting
+from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
 
 _ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
@@ -41,6 +42,9 @@ _ENVIRONMENT: Final[Mapping[str, str]] = MappingProxyType(
         "TELEGRAM_API_HASH": "0123abcd",
     }
 )
+
+# Far longer than the change takes, so a watch that never reads the folders fails instead of hanging.
+_FOLLOW_WAIT: Final[float] = 5.0
 
 
 @pytest.mark.parametrize(
@@ -194,6 +198,83 @@ def _channel_post(
     )
 
 
+def _message_handler(client: MagicMock) -> MessageHandler:
+    [handler] = [
+        handler_call.args[0]
+        for handler_call in client.add_handler.call_args_list
+        if isinstance(handler_call.args[0], MessageHandler)
+    ]
+
+    return handler
+
+
+def test_run_reads_the_folders_again_after_the_catch_up_when_one_changes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    config = _write_config(tmp_path)
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    async def one_chat(
+        _client: pyrogram.Client,
+        *,
+        names: Collection[str],
+    ) -> dict[str, frozenset[int]]:
+        return dict.fromkeys(names, frozenset({-1001}))
+
+    monkeypatch.setattr(sources, "read_folder_chats", one_chat)
+    monkeypatch.setattr(following, "read_folder_chats", _two_chats)
+
+    followed = asyncio.Event()
+    follow = Reposting.follow
+
+    async def follow_then_tell(
+        reposting: Reposting,
+        routes: Sequence[ResolvedRoute],
+        /,
+    ) -> None:
+        await follow(reposting, routes)
+        followed.set()
+
+    monkeypatch.setattr(Reposting, "follow", follow_then_tell)
+
+    async def change_a_folder_then_wait() -> None:
+        [handler] = [
+            handler_call.args[0]
+            for handler_call in client.add_handler.call_args_list
+            if isinstance(handler_call.args[0], RawUpdateHandler)
+        ]
+
+        await handler.callback(client, raw.types.UpdateDialogFilters(), {}, {})
+
+        async with asyncio.timeout(_FOLLOW_WAIT):
+            await followed.wait()
+
+    monkeypatch.setattr(pyrogram, "idle", AsyncMock(side_effect=change_a_folder_then_wait))
+
+    with capture_logs() as logs:
+        cli.command(
+            ["run", str(config)],
+            environment=_ENVIRONMENT,
+        )
+
+    events = [log["event"] for log in logs]
+
+    assert events.index("Reposting.catch_up.end") < events.index("Reposting.follow.change")
+    assert [log for log in logs if log["event"] == "Reposting.follow.change"] == [
+        {
+            "added": [-1002],
+            "removed": [],
+            "event": "Reposting.follow.change",
+            "log_level": "info",
+        },
+    ]
+
+
 def test_run_forwards_the_routes_with_the_session_beside_the_config(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -211,9 +292,7 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
     async def hand_over_a_post(*, clear_handlers: bool) -> None:
         assert not clear_handlers
 
-        handler = client.add_handler.call_args.args[0]
-        assert isinstance(handler, MessageHandler)
-        await handler.callback(client, post)
+        await _message_handler(client).callback(client, post)
 
     caught_up = asyncio.Event()
     catch_up = Reposting.catch_up
@@ -252,6 +331,14 @@ def test_run_forwards_the_routes_with_the_session_beside_the_config(
 
     idle.assert_awaited_once()
     client.__aexit__.assert_awaited_once()
+
+    # A group gives an update to its first handler that takes it, so the folder handler has a group of its own.
+    groups = {
+        type(handler_call.args[0]): handler_call.kwargs.get("group", 0)
+        for handler_call in client.add_handler.call_args_list
+    }
+
+    assert groups[RawUpdateHandler] != groups[MessageHandler]
 
     # The chat named in the route and the second chat of its folder.
     assert logs == snapshot(
@@ -420,9 +507,7 @@ def test_a_stop_during_the_catch_up_sends_what_it_queued_and_leaves_the_rest_for
     async def hand_over_a_post(*, clear_handlers: bool) -> None:
         assert not clear_handlers
 
-        handler = client.add_handler.call_args.args[0]
-        assert isinstance(handler, MessageHandler)
-        await handler.callback(client, _channel_post(-1001, message_id=9))
+        await _message_handler(client).callback(client, _channel_post(-1001, message_id=9))
 
     client.dispatcher.stop.side_effect = hand_over_a_post
 
