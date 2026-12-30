@@ -284,11 +284,19 @@ def test_a_schema_another_role_owns_is_one_line(
         pytest.param("SELECT, INSERT, UPDATE, DELETE", id="every-right"),
     ],
 )
+@pytest.mark.parametrize(
+    "table",
+    [
+        pytest.param("deliveries", id="deliveries"),
+        pytest.param("cursors", id="cursors"),
+    ],
+)
 def test_a_table_another_role_owns_is_one_line(
     postgres_server: str,
     postgres_schema: str,
     *,
     rights: str,
+    table: str,
 ) -> None:
     with psycopg.connect(postgres_server, autocommit=True) as admin:
         admin.execute(
@@ -305,13 +313,19 @@ def test_a_table_another_role_owns_is_one_line(
             ),
         )
 
-        admin.execute(sql.SQL("CREATE TABLE {}.deliveries (chat_id bigint)").format(sql.Identifier(postgres_schema)))
+        admin.execute(
+            sql.SQL("CREATE TABLE {}.{} (chat_id bigint)").format(
+                sql.Identifier(postgres_schema),
+                sql.Identifier(table),
+            ),
+        )
 
         if rights:
             admin.execute(
-                sql.SQL("GRANT {} ON {}.deliveries TO {}").format(
+                sql.SQL("GRANT {} ON {}.{} TO {}").format(
                     sql.SQL(rights),
                     sql.Identifier(postgres_schema),
+                    sql.Identifier(table),
                     sql.Identifier(postgres_schema),
                 ),
             )
@@ -338,7 +352,7 @@ def test_a_table_another_role_owns_is_one_line(
 
     admin_user = psycopg.conninfo.conninfo_to_dict(postgres_server)["user"]
     assert str(raised.value) == (
-        f"the PostgreSQL table 'deliveries' in the schema {postgres_schema!r} belongs to {admin_user!r}, not to"
+        f"the PostgreSQL table {table!r} in the schema {postgres_schema!r} belongs to {admin_user!r}, not to"
         f" {postgres_schema!r}; make {postgres_schema!r} the owner of it"
     )
 
