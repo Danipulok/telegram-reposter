@@ -74,7 +74,7 @@ skip_patterns: ['\bsale\b']
 | Post | What a filter does |
 | --- | --- |
 | An album | Reads the whole post: the captions of every item. |
-| A rich message (a post built of blocks, such as headings and lists) | Reads its text as empty: `skip_*` sends it and a non-empty `only_patterns` leaves it out, unless a pattern finds empty text, such as `^`. |
+| A rich message (a post built of blocks, such as lists, tables and hidden details) | Reads every block, even of a post so long that Telegram sends only its first part; when the whole post cannot be read, only its first part, and the log says `whole.error`. |
 | A post already left out | It stays left out: loosening a filter later does not send it. |
 
 ## Replacements

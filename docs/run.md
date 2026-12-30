@@ -112,6 +112,7 @@ A start that works looks like this:
 | `Reposting._take.error` | A new album could not be read, or was deleted. Its next item, if one is left, tries again. |
 | `FolderWatch._reread.error` | The folders, or the account's chats after a folder change, could not be read. |
 | `reread_routes.missing` | After a folder change, some chats of `sources.chats` or `targets` were not found. |
+| `whole.error` | The whole of a long rich message could not be read, so the filters used only the first part Telegram sent. |
 | `read_limits.fall_back` | Telegram did not give the caption or text limit named by `key`, so it takes `value`. |
 
 The `.error` lines and `Sender._attempt.lost` also print the traceback.

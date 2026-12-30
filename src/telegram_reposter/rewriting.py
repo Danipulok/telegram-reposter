@@ -226,7 +226,7 @@ def _origin(message: types.Message) -> FormattedText | None:
             url=f"https://t.me/c/{-chat.id - _CHANNEL_ID_SHIFT}/{origin.message_id}",
         )
 
-        return FormattedText.covered(chat.title or "", entity=link)
+        return FormattedText(text=chat.title or "").covering(link)
 
     if isinstance(origin, types.MessageOriginUser) and origin.sender_user is not None:
         # The sender names the user through the source message, which works for a user the account never met.
@@ -236,7 +236,7 @@ def _origin(message: types.Message) -> FormattedText | None:
             user_id=origin.sender_user.id,
         )
 
-        return FormattedText.covered(origin.sender_user.full_name or "", entity=mention)
+        return FormattedText(text=origin.sender_user.full_name or "").covering(mention)
 
     if isinstance(origin, types.MessageOriginChat) and origin.sender_chat is not None:
         return FormattedText(text=origin.sender_chat.title or "")

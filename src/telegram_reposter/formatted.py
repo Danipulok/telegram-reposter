@@ -72,22 +72,46 @@ class FormattedText:
         )
 
     @classmethod
-    def covered(
+    def joined(
         cls,
-        text: str,
+        parts: Sequence[FormattedText],
         *,
-        entity: raw.base.MessageEntity,
+        separator: str = "",
     ) -> Self:
-        """`text` with `entity` over all of it, whatever its own offset and length say."""
+        """`parts` one after another with `separator` between them, each keeping its formatting."""
+        spans: list[_Span] = []
+        start: int = 0
+        for index, part in enumerate(parts):
+            if index:
+                start += len(separator)
+
+            spans.extend(
+                _Span(
+                    entity=span.entity,
+                    start=span.start + start,
+                    end=span.end + start,
+                )
+                for span in part.spans
+            )
+
+            start += len(part.text)
+
+        return cls(
+            text=separator.join(part.text for part in parts),
+            spans=tuple(spans),
+        )
+
+    def covering(self, entity: raw.base.MessageEntity) -> Self:
+        """This text with `entity` over all of it, whatever its own offset and length say."""
         span = _Span(
             entity=entity,
             start=0,
-            end=len(text),
+            end=len(self.text),
         )
 
-        return cls(
-            text=text,
-            spans=(span,),
+        return type(self)(
+            text=self.text,
+            spans=(*self.spans, span),
         )
 
     @property

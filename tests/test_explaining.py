@@ -12,6 +12,7 @@ from telegram_reposter.deliveries import Deliveries, Status
 from telegram_reposter.explaining import explain
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
+from tests.builders.rich import build_fetched_rich_message, build_partial_rich_message
 
 _SOURCE_ID: Final[int] = -1001
 
@@ -394,6 +395,32 @@ to -2001, route 'news': sends it anew as plain text, without its rich content:
     Big deal
   delivery: not handled yet\
 """)
+
+
+async def test_a_rich_post_sent_in_part_is_explained_by_its_whole_text(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    client.get_messages.return_value = build_partial_rich_message(
+        ["Half price"],
+        chat_id=_SOURCE_ID,
+    )
+
+    client.invoke.return_value = build_fetched_rich_message(["Half price", "today #ad"])
+
+    text = await _explain(
+        client,
+        routes=[
+            _route(
+                "news",
+                targets=(-2001,),
+                skip_tags=frozenset({"ad"}),
+            )
+        ],
+        deliveries=deliveries,
+    )
+
+    assert "skip_tags #ad" in text
 
 
 @pytest.mark.parametrize(

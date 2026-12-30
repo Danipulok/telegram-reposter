@@ -21,6 +21,7 @@ from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sending import Limits, Sender
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
+from tests.builders.rich import build_fetched_rich_message, build_partial_rich_message
 
 if TYPE_CHECKING:
     from tests.conftest import StoreOpener
@@ -1030,6 +1031,39 @@ async def test_a_post_a_route_leaves_out_is_logged_once_sent_nowhere_and_not_rea
         min_id=11,
         reverse=True,
     )
+
+
+@pytest.mark.parametrize("caught_up", [pytest.param(False, id="live"), pytest.param(True, id="caught-up")])
+async def test_a_rich_post_sent_in_part_is_filtered_by_its_whole_text(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+    *,
+    caught_up: bool,
+) -> None:
+    post = build_partial_rich_message(["Half price"])
+    client.invoke.return_value = build_fetched_rich_message(["Half price", "today #ad"])
+
+    if caught_up:
+        history[_SOURCE_ID] = [post]
+        for target in _SKIPPING_ADS.route.targets:
+            deliveries.move_cursor(
+                chat_id=_SOURCE_ID,
+                target=target,
+                message_id=8,
+            )
+
+    with capture_logs() as logs:
+        await _hand_over(
+            client,
+            routes=[_SKIPPING_ADS],
+            deliveries=deliveries,
+            messages=[] if caught_up else [post],
+        )
+
+    assert [(log["message_ids"], log["rule"]) for log in logs if log["event"] == "Reposting._put.skip"] == [
+        ([9], "skip_tags #ad"),
+    ]
 
 
 @pytest.mark.parametrize("caught_up", [pytest.param(False, id="live"), pytest.param(True, id="caught-up")])

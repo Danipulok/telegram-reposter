@@ -8,6 +8,7 @@ from pyrogram import raw
 from telegram_reposter.config import Mode
 from telegram_reposter.reposting import album, chosen, fed_targets, is_post, start_after, verdicts
 from telegram_reposter.rewriting import is_protected, is_sendable, rewritten
+from telegram_reposter.rich import whole
 
 if TYPE_CHECKING:
     import random
@@ -45,7 +46,14 @@ async def explain(
     if not targets:
         return f"{link}: no route reads chat {chat_id}"
 
-    messages: list[types.Message] = [message]
+    messages: list[types.Message] = [
+        await whole(
+            client,
+            chat_id=chat_id,
+            message=message,
+        )
+    ]
+
     if message.media_group_id is not None:
         messages = await album(
             client,

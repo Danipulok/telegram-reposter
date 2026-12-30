@@ -12,6 +12,7 @@ from pyrogram.handlers import MessageHandler
 
 from telegram_reposter.filters import refusal
 from telegram_reposter.rewriting import rewritten
+from telegram_reposter.rich import whole
 from telegram_reposter.sending import REQUEST_ERRORS, Post
 
 if TYPE_CHECKING:
@@ -219,7 +220,16 @@ class Reposting:
                 after_id=min(cursors.values()),
             )
         ) as posts:
-            async for messages in posts:
+            async for album_items in posts:
+                messages = [
+                    await whole(
+                        self._client,
+                        chat_id=chat_id,
+                        message=message,
+                    )
+                    for message in album_items
+                ]
+
                 self._put(
                     chat_id,
                     messages=messages,
@@ -246,7 +256,14 @@ class Reposting:
             return
 
         caught_up: bool = self._held is None
-        messages: list[types.Message] = [message]
+        messages: list[types.Message] = [
+            await whole(
+                self._client,
+                chat_id=chat_id,
+                message=message,
+            )
+        ]
+
         if message.media_group_id is not None:
             try:
                 messages = await album(
