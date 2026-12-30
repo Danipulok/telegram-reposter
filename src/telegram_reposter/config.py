@@ -197,6 +197,9 @@ class Config(_Model):
     session: Annotated[str, Field(pattern=r"^[\w-]+$")]
     routes: tuple[Route, ...]
 
+    # A libpq connection string; without it the deliveries stay in a SQLite file beside the config.
+    postgres: str | None = None
+
     # Nothing reads it: it is where the user names chat ids as YAML anchors before the routes use them.
     chats: dict[str, ChatIdType] = Field(default_factory=dict)
 

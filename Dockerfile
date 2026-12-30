@@ -10,14 +10,14 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /build
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-default-groups --no-install-project
+RUN uv sync --locked --no-default-groups --extra postgres --no-install-project
 
 COPY README.md LICENSE ./
 COPY src ./src
 COPY .git ./.git
 # Git sees every file not copied above as deleted, so the version came out dirty: tag `v9.9.9` built as `9.9.10.dev0+ga4952b400.d20261230`.
 RUN if [ -z "$VERSION" ]; then git ls-files -z --deleted | xargs -0 --no-run-if-empty git update-index --skip-worktree; fi
-RUN SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION" uv sync --locked --no-default-groups --no-editable
+RUN SETUPTOOLS_SCM_PRETEND_VERSION="$VERSION" uv sync --locked --no-default-groups --extra postgres --no-editable
 
 
 FROM python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0

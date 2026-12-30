@@ -46,6 +46,11 @@ Homepage = "https://github.com/Danipulok/telegram-reposter"
 Repository = "https://github.com/Danipulok/telegram-reposter"
 Issues = "https://github.com/Danipulok/telegram-reposter/issues"
 
+[project.optional-dependencies]
+postgres = [
+    "psycopg[binary]>=3.3.10",
+]
+
 [dependency-groups]
 dev = [
     { include-group = "lint" },
@@ -61,14 +66,18 @@ lint = [
 ]
 typecheck = [
     "mypy>=2.4.1",
+    "types-docker>=7.2.0.20261219",
     "types-jsonschema>=4.26.0.20261006",
     "types-pyyaml>=6.0.12.20261103",
 ]
 tests = [
+    "docker>=7.1.0",
     "inline-snapshot>=0.36.1",
     "jsonschema>=4.26.0",
+    "psycopg[binary]>=3.3.10",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1",
+    "testcontainers>=4.15.0",
 ]
 benchmarks = [
     { include-group = "tests" },

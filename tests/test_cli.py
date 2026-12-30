@@ -12,6 +12,7 @@ from types import MappingProxyType, SimpleNamespace
 from typing import Final
 from unittest.mock import AsyncMock, MagicMock
 
+import psycopg
 import pyrogram
 import pytest
 from inline_snapshot import snapshot
@@ -31,7 +32,7 @@ from structlog.testing import capture_logs
 from telegram_reposter import cli, following, sources
 from telegram_reposter.client import TelegramApp
 from telegram_reposter.config import Mode
-from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.deliveries import SqliteDeliveries
 from telegram_reposter.reposting import Reposting
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
@@ -478,7 +479,7 @@ def test_a_stop_during_the_catch_up_sends_what_it_queued_and_leaves_the_rest_for
     monkeypatch.setattr(sources, "read_folder_chats", _two_chats)
 
     # Both chats were read before, so the catch-up reads only what came after.
-    with Deliveries.open(tmp_path / "account.deliveries.sqlite") as deliveries:
+    with SqliteDeliveries.open(tmp_path / "account.deliveries.sqlite") as deliveries:
         for chat_id in (-1001, -1002):
             deliveries.move_cursor(
                 chat_id=chat_id,
@@ -811,6 +812,154 @@ options:
 Set TELEGRAM_API_ID and TELEGRAM_API_HASH to your app's api_id and api_hash,
 from https://my.telegram.org/apps.
 """)
+
+
+def _write_postgres_config(tmp_path: Path) -> Path:
+    config: Path = tmp_path / "config.yaml"
+    config.write_text(
+        "session: account\npostgres: postgresql://127.0.0.1:1/reposter\n"
+        "routes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1003]}\n",
+        encoding="utf-8",
+    )
+
+    return config
+
+
+def test_a_postgres_server_out_of_reach_stops_the_start_with_one_line_before_the_login(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_postgres_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    client.__aenter__.assert_not_awaited()
+    assert isinstance(raised.value.code, str)
+    assert re.fullmatch(r"telegram-reposter: PostgreSQL: connection failed: [^\n]+", raised.value.code)
+
+
+@dataclass(frozen=True, slots=True)
+class _PostgresAccount:
+    config: Path
+    server: str
+    schema: str
+
+
+@pytest.fixture
+def postgres_account(
+    tmp_path: Path,
+    postgres_server: str,
+    postgres_schema: str,
+) -> _PostgresAccount:
+    config: Path = tmp_path / "config.yaml"
+    config.write_text(
+        f"session: {postgres_schema}\npostgres: {postgres_server}\n"
+        "routes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1003]}\n",
+        encoding="utf-8",
+    )
+
+    return _PostgresAccount(
+        config=config,
+        server=postgres_server,
+        schema=postgres_schema,
+    )
+
+
+@pytest.mark.parametrize(
+    "lost_at",
+    [
+        pytest.param(raw.functions.help.GetAppConfig, id="catching-up"),
+        pytest.param(raw.functions.messages.ForwardMessages, id="sending"),
+    ],
+)
+def test_a_postgres_server_lost_while_running_stops_the_run_with_one_line(
+    monkeypatch: pytest.MonkeyPatch,
+    client: MagicMock,
+    postgres_account: _PostgresAccount,
+    *,
+    lost_at: type[raw.functions.help.GetAppConfig | raw.functions.messages.ForwardMessages],
+) -> None:
+
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    def lose_the_server[ReturnT](
+        query: raw.core.TLObject[ReturnT],
+        *,
+        sleep_threshold: int | None = None,
+    ) -> raw.types.help.AppConfig | None:
+        if isinstance(query, lost_at):
+            with psycopg.connect(postgres_account.server, autocommit=True) as admin:
+                admin.execute(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = current_database()"
+                    " AND pid <> pg_backend_pid() AND backend_type = 'client backend'"
+                )
+
+        return _answer(
+            query,
+            sleep_threshold=sleep_threshold,
+        )
+
+    client.invoke.side_effect = lose_the_server
+
+    async def hand_over_a_post_then_wait() -> None:
+        handler = _message_handler(client)
+        await handler.callback(client, _channel_post(-1001, message_id=7))
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(pyrogram, "idle", hand_over_a_post_then_wait)
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(postgres_account.config)],
+            environment=_ENVIRONMENT,
+        )
+
+    with psycopg.connect(postgres_account.server) as admin:
+        schema = admin.execute(
+            "SELECT schema_name FROM information_schema.schemata WHERE schema_name = %s",
+            (postgres_account.schema,),
+        ).fetchone()
+
+    assert isinstance(raised.value.code, str)
+    assert re.fullmatch(r"telegram-reposter: PostgreSQL: [^\n]+", raised.value.code)
+    assert schema == (postgres_account.schema,)
+
+
+def test_a_postgres_config_without_the_driver_names_the_install_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    client: MagicMock,
+) -> None:
+    _use_client(
+        monkeypatch,
+        client=client,
+    )
+
+    # As in an install without the `postgres` extra.
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    monkeypatch.delitem(sys.modules, "telegram_reposter.postgres")
+
+    with pytest.raises(SystemExit) as raised:
+        cli.command(
+            ["run", str(_write_postgres_config(tmp_path))],
+            environment=_ENVIRONMENT,
+        )
+
+    assert raised.value.code == (
+        "telegram-reposter: the postgres key needs the PostgreSQL driver: uv tool install --python 3.14"
+        " --exclude-newer '7 days' 'telegram-reposter[postgres] @ git+https://github.com/Danipulok/telegram-reposter'"
+    )
 
 
 def test_a_config_error_is_one_line_per_problem(tmp_path: Path) -> None:

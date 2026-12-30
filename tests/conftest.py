@@ -1,14 +1,37 @@
+import uuid
 from collections.abc import AsyncGenerator, Generator
+from contextlib import AbstractContextManager
+from functools import partial
 from itertools import count
 from pathlib import Path
+from typing import Final, Protocol
 from unittest.mock import MagicMock
 
 import pyrogram
 import pytest
+from docker.errors import DockerException
 from pyrogram import raw, types
+from testcontainers.community.postgres import PostgresContainer
 
-from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.deliveries import Deliveries, SqliteDeliveries
+from telegram_reposter.postgres import PostgresDeliveries
 from telegram_reposter.types import ChatIdType
+
+_POSTGRES_IMAGE: Final[str] = "postgres:18-alpine"
+
+
+class StoreOpener(Protocol):
+    """Opens one store anew on each call, so a second call is a restart."""
+
+    def __call__(self) -> AbstractContextManager[Deliveries]: ...
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--require-postgres",
+        action="store_true",
+        help="fail the PostgreSQL tests instead of skipping them when no server can start in Docker",
+    )
 
 
 @pytest.fixture
@@ -59,5 +82,57 @@ def store_file(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def deliveries(store_file: Path) -> Generator[Deliveries]:
-    with Deliveries.open(store_file) as store:
+    with SqliteDeliveries.open(store_file) as store:
         yield store
+
+
+@pytest.fixture(scope="session")
+def postgres_server(request: pytest.FixtureRequest) -> Generator[str]:
+    """The connection string of a PostgreSQL server in Docker, for the whole run."""
+    try:
+        container = PostgresContainer(_POSTGRES_IMAGE, driver=None).start()
+    except DockerException as er:
+        if request.config.getoption("--require-postgres"):
+            raise
+
+        pytest.skip(f"no PostgreSQL server in Docker: {er}")
+
+    try:
+        yield container.get_connection_url()
+    finally:
+        container.stop()
+
+
+@pytest.fixture
+def postgres_schema() -> str:
+    """A schema no other test uses, so tests share the server and none sees another's rows."""
+    return f"test_{uuid.uuid7().hex}"
+
+
+@pytest.fixture
+def open_sqlite(store_file: Path) -> StoreOpener:
+    return partial(SqliteDeliveries.open, store_file)
+
+
+@pytest.fixture
+def open_postgres(
+    postgres_server: str,
+    postgres_schema: str,
+) -> StoreOpener:
+    return partial(
+        PostgresDeliveries.open,
+        postgres_server,
+        schema=postgres_schema,
+    )
+
+
+@pytest.fixture(
+    params=[
+        pytest.param("open_sqlite", id="sqlite"),
+        pytest.param("open_postgres", id="postgres"),
+    ],
+)
+def open_store(request: pytest.FixtureRequest) -> StoreOpener:
+    """Each store in turn: a test taking it runs once per store."""
+    opener: StoreOpener = request.getfixturevalue(request.param)
+    return opener

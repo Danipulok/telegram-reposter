@@ -7,6 +7,7 @@ import os
 import random
 import sqlite3
 import sys
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -17,7 +18,7 @@ from pyrogram.errors import Unauthorized
 
 from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
-from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.deliveries import Deliveries, SqliteDeliveries, StoreError
 from telegram_reposter.explaining import explain
 from telegram_reposter.following import add_folder_watch
 from telegram_reposter.reposting import add_reposting
@@ -25,8 +26,9 @@ from telegram_reposter.sending import REQUEST_ERRORS, Sender, read_limits
 from telegram_reposter.sources import resolve_routes
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Awaitable, Generator, Mapping, Sequence
 
+    from telegram_reposter.config import Config
     from telegram_reposter.following import FolderWatch
     from telegram_reposter.reposting import Reposting
     from telegram_reposter.sources import ResolvedRoute
@@ -158,7 +160,7 @@ def command(
                 link=parsed.link if parsed.command == "explain" else None,
             )
         )
-    except ConfigError as er:
+    except (ConfigError, StoreError) as er:
         sys.exit(_error_lines(er))
     # Only the start lets a refusal or a lost connection out: once running, each forward catches its own.
     except REQUEST_ERRORS as er:
@@ -192,7 +194,7 @@ def _check(config_path: Path) -> None:
     sys.stdout.write(f"{config_path}: no problems, {count} {'route' if count == 1 else 'routes'}\n")
 
 
-def _error_lines(error: ConfigError) -> str:
+def _error_lines(error: ConfigError | StoreError) -> str:
     return "\n".join(f"telegram-reposter: {line}" for line in str(error).splitlines())
 
 
@@ -210,10 +212,9 @@ async def _run(
         workdir=config_path.parent,
     )
     session_file: Path = config_path.parent / f"{config.session}.session"
-    deliveries_file: Path = config_path.parent / f"{config.session}.deliveries.sqlite"
 
     try:
-        with Deliveries.open(deliveries_file) as deliveries:
+        with _open_deliveries(config, folder=config_path.parent) as deliveries:
             async with client:
                 routes = await resolve_routes(client, routes=config.routes)
 
@@ -232,12 +233,54 @@ async def _run(
                     )
                 )
 
-                await work
+                await _unwrap_store_error(work)
 
     # Logged out from another device, expired, or the account was banned.
     except Unauthorized as er:
         msg = f"{session_file}: Telegram ended this login ({er.ID}); delete it to log in again"
         raise ConfigError(msg) from er
+
+
+async def _unwrap_store_error(work: Awaitable[None]) -> None:
+    # A lost store server ends a worker's task group, so it comes as a group.
+    try:
+        await work
+    except* StoreError as er:
+        error: BaseException = er
+        while isinstance(error, BaseExceptionGroup):
+            error = error.exceptions[0]
+
+        raise error from None
+
+
+@contextmanager
+def _open_deliveries(
+    config: Config,
+    *,
+    folder: Path,
+) -> Generator[Deliveries]:
+    if config.postgres is None:
+        with SqliteDeliveries.open(folder / f"{config.session}.deliveries.sqlite") as deliveries:
+            yield deliveries
+
+        return
+
+    # `psycopg` comes with the `postgres` extra, which a SQLite user does not install.
+    try:
+        from telegram_reposter.postgres import PostgresDeliveries  # noqa: PLC0415
+    except ModuleNotFoundError as er:
+        msg: str = (
+            "the postgres key needs the PostgreSQL driver: uv tool install --python 3.14 --exclude-newer '7 days'"
+            " 'telegram-reposter[postgres] @ git+https://github.com/Danipulok/telegram-reposter'"
+        )
+
+        raise StoreError(msg) from er
+
+    with PostgresDeliveries.open(
+        config.postgres,
+        schema=config.session,
+    ) as deliveries:
+        yield deliveries
 
 
 async def _explain(

@@ -15,7 +15,7 @@ from pyrogram.errors import BadMsgNotification, FileReferenceExpired, FloodPremi
 from pyrogram.errors.rpc_error import RPCError
 
 from telegram_reposter.config import Mode
-from telegram_reposter.deliveries import Status
+from telegram_reposter.deliveries import Status, StoreError
 from telegram_reposter.formatted import FormattedText
 
 if TYPE_CHECKING:
@@ -247,11 +247,21 @@ class Sender:
             target=target,
         )
 
-        return key in self._queued or self._deliveries.is_handled(
-            chat_id=chat_id,
-            message_id=message_id,
-            target=target,
-        )
+        if key in self._queued:
+            return True
+
+        try:
+            return self._deliveries.is_handled(
+                chat_id=chat_id,
+                message_id=message_id,
+                target=target,
+            )
+        # A handler's error is only logged by `kurigram`, so the run would go on and a later send would move the cursor
+        #  past this post; failing a worker ends the run instead.
+        #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/dispatcher.py#L535-L542
+        except StoreError as er:
+            self._workers.create_task(_fail(er))
+            raise
 
     def put(self, post: Post) -> None:
         """Queue `post` behind the earlier posts of its target."""
@@ -670,6 +680,10 @@ class Sender:
                 target=post.target,
                 message_id=max(post.message_ids),
             )
+
+
+async def _fail(error: StoreError) -> None:
+    raise error
 
 
 def is_sendable_anew(message: raw.types.Message) -> bool:

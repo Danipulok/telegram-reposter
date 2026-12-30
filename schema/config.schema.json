@@ -336,6 +336,18 @@
       "title": "Routes",
       "type": "array"
     },
+    "postgres": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Postgres"
+    },
     "chats": {
       "additionalProperties": {
         "$ref": "#/$defs/ChatIdType"

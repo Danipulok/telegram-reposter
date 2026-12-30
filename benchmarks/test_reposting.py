@@ -13,7 +13,7 @@ from pyrogram import enums, raw, types
 from pyrogram.handlers import MessageHandler
 
 from telegram_reposter.config import Route, Sources
-from telegram_reposter.deliveries import Deliveries
+from telegram_reposter.deliveries import SqliteDeliveries
 from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sending import Limits, Sender
 from telegram_reposter.sources import ResolvedRoute
@@ -88,7 +88,7 @@ def _measure_new_posts(
     message_ids = count(1)
 
     # The store's statements run in memory, since a file would add the disk's own time to the handler's.
-    with Deliveries.open(_IN_MEMORY) as deliveries, asyncio.Runner() as runner:
+    with SqliteDeliveries.open(_IN_MEMORY) as deliveries, asyncio.Runner() as runner:
         running = AsyncExitStack()
 
         async def start() -> MessageHandler:
