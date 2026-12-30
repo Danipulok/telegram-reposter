@@ -95,18 +95,20 @@ schema:
 
 # The build context's `.git` is a pointer file in a linked worktree, so the version is passed in.
 [group("docker")]
-[doc("Build the container image from this tree, and check it starts")]
+[doc("Build the container image from this tree, and check it starts and holds the PostgreSQL driver")]
 image:
     docker build --build-arg VERSION="$(uvx --from hatch==1.16.5 hatch version)" --tag telegram-reposter:local .
     docker run --rm telegram-reposter:local --version
+    docker run --rm --entrypoint python telegram-reposter:local -c 'import psycopg'
 
 # Compose reads the two credentials before it builds, so it is given stand-ins.
 [group("docker")]
-[doc("Build the image as `compose.yaml` does, from the git URL at a pushed commit, and check it starts")]
+[doc("Build the image as `compose.yaml` does, from the git URL at a pushed commit, and check it starts and holds the PostgreSQL driver")]
 [positional-arguments]
 image-git ref:
     REPOSTER_REF="$1" TELEGRAM_API_ID=0 TELEGRAM_API_HASH=0 docker compose build
     docker run --rm telegram-reposter:local --version
+    docker run --rm --entrypoint python telegram-reposter:local -c 'import psycopg'
 
 [group("release")]
 [doc("Print the notes of the commits since the last release (a pre-release does not count)")]
