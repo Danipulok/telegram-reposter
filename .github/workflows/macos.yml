@@ -1,0 +1,43 @@
+name: macOS
+
+# Its own workflow, so a macOS runner that queues for hours never holds the CI run or a required check.
+on:
+  push:
+    branches: [main]
+
+  pull_request:
+
+  schedule:
+    - cron: "0 6 * * 1"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test Python ${{ matrix.python-version }} on macOS
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Canonical: `requires-python` and the classifiers in `pyproject.toml`, keep in sync.
+        python-version: ["3.14", "3.15"]
+
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/setup-just
+      - run: just install-tests
+      - run: just test
