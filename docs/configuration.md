@@ -161,7 +161,7 @@ template:
 | Case | What happens |
 | --- | --- |
 | The template adds nothing to the post | The post is copied as it is. |
-| A post the template cannot be sent with: a poll, a location, a contact, a rich message on a route with `rich: whole`, any media but a photo, a video, a file (voice messages, music and GIFs included) or a link preview | The post is copied without the template, unless a replacement changes it: then it goes as [What the post becomes](#what-the-post-becomes) says. |
+| A post the template cannot be sent with: a poll, a location, a contact, any media but a photo, a video, a file (voice messages, music and GIFs included) or a link preview | The post is copied without the template, unless a replacement changes it: then it goes as [What the post becomes](#what-the-post-becomes) says. |
 
 ??? note "Templates that make it refuse to start"
     - A `{name}` it does not know.
@@ -177,15 +177,15 @@ mode: copy
 rich: albums
 ```
 
-A rich message is a post built of blocks, such as lists, tables and hidden details. `rich: messages` or `rich: albums` sends it anew as ordinary messages, which also lets `replace_*` and `template` change it.
+A rich message is a post built of blocks, such as lists, tables and hidden details. `rich: messages` or `rich: albums` sends it as ordinary messages instead.
 
 | `rich` | What the route sends |
 | --- | --- |
 | `messages` | Its words as messages in their order, each photo, video or file with its caption as its own message, and each gallery as an album. Words between two files are one message. |
 | `albums` | All its words in one caption over its photos and videos, ten to an album, then its other files. |
-| `whole`, the default | The rich message copied whole, or sent as plain text when the route changes its words. |
+| `whole`, the default | The rich message copied whole. When `replace_*` or `template` changes it, it is sent anew as the same blocks: the words replaced inside them, the template's text as a paragraph before and after them. |
 
-Headings come out bold, quotes and hidden details as quotes, code as code, and checkboxes as ☑ or ☐.
+In ordinary messages, headings come out bold, quotes and hidden details as quotes, code as code, and checkboxes as ☑ or ☐.
 
 ??? note "What a rich message sent as ordinary messages loses"
     A map keeps only its caption. A post with no words and no files, such as a lone map with no caption, is copied as it is. A button keeps its words, with its link on them.
@@ -195,6 +195,15 @@ Headings come out bold, quotes and hidden details as quotes, code as code, and c
     With `messages`, a photo, video or file inside a list, quote or hidden details follows that block's words with no caption: its caption stays among the words. Photos and videos in a row there go as one album.
 
 !!! info "`messages` and `albums` need `mode: copy` too"
+
+??? note "What a rich message sent anew as blocks loses"
+    A hashtag, cashtag, bot command, mention by username, or a link, email, phone, card number or TON wallet address Telegram found in the text goes as its plain text. Telegram refuses those in a rich message it is sent.
+
+    Each replacement runs on every block on its own, so `^`, `$` and a pattern such as `(?s)Subscribe.*` stop at the end of that block.
+
+    A block or button whose every word a replacement removes, such as a footer, is left out, and so is a list, list item, hidden details or quote left with no blocks inside. Telegram refuses an empty one. A table stays even when every cell is emptied, and an emptied cell keeps its place, so the cells after it keep their columns.
+
+    The template's text keeps its bold, italic, underline, strikethrough, spoiler, code, links, mentions and custom emoji. Any other formatting, such as a quote, goes as plain text. Formatting around `{text}`, such as a quote over the whole post, does not reach the blocks.
 
 ## Shared settings
 

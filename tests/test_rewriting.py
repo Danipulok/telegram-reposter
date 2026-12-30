@@ -11,6 +11,7 @@ from telegram_reposter.formatted import FormattedText
 from telegram_reposter.rewriting import rewritten
 from telegram_reposter.sending import Item
 from tests.builders.rich import build_caption, build_photo, build_post, build_rich_post
+from tests.builders.tree import build_tree
 
 _PHOTO: Final[raw.types.MessageMediaPhoto] = raw.types.MessageMediaPhoto(
     photo=raw.types.Photo(
@@ -1021,6 +1022,166 @@ def test_an_ordinary_post_on_a_route_that_flattens_rich_posts_is_rewritten_as_us
     )
 
     assert item.text.text == "Mirror"
+
+
+async def test_a_rich_post_kept_whole_has_its_words_replaced_inside_its_blocks(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockList(
+                    items=[raw.types.PageListItemText(text=raw.types.TextPlain(text="Source notes"))],
+                ),
+                raw.types.PageBlockParagraph(
+                    text=raw.types.TextConcat(
+                        texts=[
+                            raw.types.TextPlain(text="Read "),
+                            raw.types.TextBold(text=raw.types.TextPlain(text="Source")),
+                            raw.types.TextPlain(text=" "),
+                            raw.types.TextHashtag(text=raw.types.TextPlain(text="#art")),
+                        ],
+                    ),
+                ),
+            ],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    (item,) = rewritten(
+        _route(words={"Source": "Mirror"}),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    # Telegram refuses a hashtag node in a message sent to it, so it goes as its text.
+    assert build_tree(item.rich) == build_tree(
+        raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockList(
+                    items=[raw.types.PageListItemText(text=raw.types.TextPlain(text="Mirror notes"))],
+                ),
+                raw.types.PageBlockParagraph(
+                    text=raw.types.TextConcat(
+                        texts=[
+                            raw.types.TextPlain(text="Read "),
+                            raw.types.TextBold(text=raw.types.TextPlain(text="Mirror")),
+                            raw.types.TextPlain(text=" #art"),
+                        ],
+                    ),
+                ),
+            ],
+            photos=[],
+            documents=[],
+        )
+    )
+
+
+def _paragraph_post_source(text: str) -> raw.types.RichMessage:
+    return raw.types.RichMessage(
+        blocks=[raw.types.PageBlockParagraph(text=raw.types.TextPlain(text=text))],
+        photos=[],
+        documents=[],
+    )
+
+
+async def test_a_template_goes_around_a_rich_post_kept_whole_as_paragraphs(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=_paragraph_post_source("Molting time"),
+    )
+
+    (item,) = rewritten(
+        _route(template={"text": '<b>New</b> post\n{text}\n\nvia <a href="https://example.com">site</a>'}),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert build_tree(item.rich) == build_tree(
+        raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockParagraph(
+                    text=raw.types.TextConcat(
+                        texts=[
+                            raw.types.TextBold(text=raw.types.TextPlain(text="New")),
+                            raw.types.TextPlain(text=" post"),
+                        ],
+                    ),
+                ),
+                raw.types.PageBlockParagraph(text=raw.types.TextPlain(text="Molting time")),
+                raw.types.PageBlockParagraph(
+                    text=raw.types.TextConcat(
+                        texts=[
+                            raw.types.TextPlain(text="via "),
+                            raw.types.TextUrl(
+                                text=raw.types.TextPlain(text="site"),
+                                url="https://example.com",
+                                webpage_id=0,
+                            ),
+                        ],
+                    ),
+                ),
+            ],
+            photos=[],
+            documents=[],
+        )
+    )
+
+
+async def test_a_template_with_text_twice_puts_the_blocks_twice_and_keeps_the_words_between(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=_paragraph_post_source("Molting time"),
+    )
+
+    (item,) = rewritten(
+        _route(template={"text": "Before\n{text}\nMiddle\n{text}\nAfter"}),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert build_tree(item.rich) == build_tree(
+        raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockParagraph(text=raw.types.TextPlain(text=words))
+                for words in ("Before", "Molting time", "Middle", "Molting time", "After")
+            ],
+            photos=[],
+            documents=[],
+        )
+    )
+
+
+async def test_a_rich_post_whose_words_the_route_does_not_find_is_copied_whole(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=_paragraph_post_source("Molting time"),
+    )
+
+    items = rewritten(
+        _route(words={"Source": "Mirror"}),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
+
+
+async def test_a_protected_rich_post_goes_the_forwarding_way(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=_paragraph_post_source("Source notes"),
+    )
+
+    message.has_protected_content = True
+
+    items = rewritten(
+        _route(words={"Source": "Mirror"}),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
 
 
 @pytest.mark.parametrize(

@@ -15,6 +15,7 @@ from pyrogram import raw
 from pyrogram.errors import BadMsgNotification, FileReferenceExpired, FloodPremiumWait, FloodWait, SlowmodeWait
 from pyrogram.errors.rpc_error import RPCError
 
+from telegram_reposter.blocks import mentioned, sendable
 from telegram_reposter.config import Mode
 from telegram_reposter.deliveries import Status, StoreError
 from telegram_reposter.formatted import FormattedText
@@ -143,6 +144,7 @@ class Item:
     `download_from` is the source message, or a rich message's file id, when its chat restricts forwarding, so its photo
     or document is downloaded and uploaded again. Items of one `group` go out as one message, an album when they are
     several; a post's own items are all one group, a rich message sent as ordinary messages is one group per message.
+    A `rich` item is a rich message sent again as its blocks, `text` then holding their words.
     """
 
     media: raw.base.MessageMedia | None
@@ -150,6 +152,7 @@ class Item:
     invert_media: bool
     download_from: types.Message | str | None = None
     group: int = 0
+    rich: raw.types.RichMessage | None = None
 
 
 # Hashed by identity: a set of queued posts then holds each one, whatever its items hold.
@@ -609,6 +612,20 @@ class Sender:
         source: raw.base.InputPeer,
     ) -> list[_RequestType]:
         first = items[0]
+        if first.rich is not None:
+            return [
+                raw.functions.messages.SendMessage(
+                    peer=peer,
+                    message="",
+                    random_id=self._client.rnd_id(),
+                    rich_message=_input_rich(
+                        first.rich,
+                        source=source,
+                        message_id=message_ids[0],
+                    ),
+                ),
+            ]
+
         if len(items) == 1 and (first.media is None or isinstance(first.media, raw.types.MessageMediaWebPage)):
             return [
                 raw.functions.messages.SendMessage(
@@ -824,6 +841,31 @@ def _swapped(
 
     msg = f"Telegram made {type(uploaded).__name__} of an upload of {type(media).__name__}"
     raise ValueError(msg)
+
+
+def _input_rich(
+    rich: raw.types.RichMessage,
+    *,
+    source: raw.base.InputPeer,
+    message_id: int,
+) -> raw.types.InputRichMessage:
+    """`rich` as a new message takes it: each photo and file named, each mentioned user named through the source."""
+    return raw.types.InputRichMessage(
+        blocks=sendable(rich.blocks),
+        rtl=rich.rtl,
+        photos=[_input_photo(photo) for photo in rich.photos if isinstance(photo, raw.types.Photo)],
+        documents=[
+            _input_document(document) for document in rich.documents if isinstance(document, raw.types.Document)
+        ],
+        users=[
+            raw.types.InputUserFromMessage(
+                peer=source,
+                msg_id=message_id,
+                user_id=user_id,
+            )
+            for user_id in mentioned(rich)
+        ],
+    )
 
 
 def _input_photo(photo: raw.types.Photo) -> raw.types.InputPhoto:

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 from pyrogram import enums, raw, types
 
-from telegram_reposter import flattening
+from telegram_reposter import blocks, flattening
 from telegram_reposter.config import PLACEHOLDER, Rich
 from telegram_reposter.formatted import FormattedText
 from telegram_reposter.sending import Item, is_sendable_anew
@@ -38,6 +38,9 @@ _GROUPS: Final[frozenset[enums.ChatType]] = frozenset(
 )
 
 _NOTHING: Final[FormattedText] = FormattedText(text="")
+
+# A rich message's blocks take the place of `{text}` in its template, which this one character holds meanwhile.
+_STAND_IN: Final[str] = "\ufffc"
 
 
 def rewritten(
@@ -75,6 +78,13 @@ def rewritten(
 
     if not protected and not route.replace_words and not route.replace_patterns and route.template is None:
         return ()
+
+    if not protected and messages[0].rich_message is not None:
+        return _reblocked(
+            route,
+            message=messages[0],
+            chance=chance,
+        )
 
     sources = _sources(messages)
     sendable = is_sendable(messages)
@@ -137,6 +147,43 @@ def _worded(
         )
         for item, text in zip(items, texts, strict=True)
     )
+
+
+def _reblocked(
+    route: Route,
+    *,
+    message: types.Message,
+    chance: random.Random,
+) -> tuple[Item, ...]:
+    """The rich message of `message` with the route's words replaced inside its blocks and its template around them."""
+    frames: tuple[FormattedText, ...] = (_NOTHING, _NOTHING)
+    if route.template is not None:
+        framed = _templated(
+            route.template,
+            text=FormattedText(text=_STAND_IN),
+            message=message,
+            chance=chance,
+        )
+
+        frames = framed.parted(_STAND_IN)
+
+    rich = blocks.reworded(
+        message.raw.rich_message,  # type: ignore[union-attr, arg-type]
+        rewording=lambda text: _replaced(route, text=text),
+        frames=frames,
+    )
+
+    if rich is None:
+        return ()
+
+    item = Item(
+        media=None,
+        text=blocks.words(rich),
+        invert_media=False,
+        rich=rich,
+    )
+
+    return (item,)
 
 
 def is_flattened(

@@ -18,6 +18,7 @@ from pyrogram.errors import (
     FloodWait,
     SlowmodeWait,
 )
+from pyrogram.raw.core import List
 from structlog.testing import capture_logs
 
 from telegram_reposter.config import Mode, Route, Sources
@@ -2267,3 +2268,154 @@ async def test_a_rich_message_sent_as_ordinary_messages_is_one_request_per_group
 
     assert [type(query).__name__ for query in queries] == ["SendMessage", "SendMultiMedia", "SendMessage"]
     assert queries[2].entities == [_mention(7)]
+
+
+async def test_a_rich_message_sent_anew_names_its_photos_files_and_mentioned_users(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    mention = raw.types.TextMentionName(
+        text=raw.types.TextPlain(text="Ann"),
+        user_id=5,
+    )
+
+    blocks: list[raw.base.PageBlock] = [
+        raw.types.PageBlockParagraph(
+            text=raw.types.TextConcat(texts=[mention, raw.types.TextPlain(text=" and "), mention]),
+        ),
+    ]
+
+    rich = raw.types.RichMessage(
+        blocks=blocks,
+        photos=[_PHOTO, raw.types.PhotoEmpty(id=1)],
+        documents=[_VIDEO, raw.types.DocumentEmpty(id=2)],
+        rtl=True,
+    )
+
+    [query] = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(
+            Item(
+                media=None,
+                text=FormattedText(text="Ann and Ann"),
+                invert_media=False,
+                rich=rich,
+            ),
+        ),
+    )
+
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMessage(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            message="",
+            random_id=0,
+            rich_message=raw.types.InputRichMessage(
+                blocks=blocks,
+                rtl=True,
+                photos=[_INPUT_PHOTO],
+                documents=[
+                    raw.types.InputDocument(
+                        id=21,
+                        access_hash=22,
+                        file_reference=b"video",
+                    ),
+                ],
+                users=[
+                    raw.types.InputUserFromMessage(
+                        peer=raw.types.InputPeerChannel(
+                            channel_id=_SOURCE_ID,
+                            access_hash=0,
+                        ),
+                        msg_id=7,
+                        user_id=5,
+                    ),
+                ],
+            ),
+        )
+    )
+
+
+async def test_a_map_of_a_rich_message_sent_anew_is_sent_as_the_point_it_shows(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    caption = raw.types.PageCaption(
+        text=raw.types.TextPlain(text="Here"),
+        credit=raw.types.TextEmpty(),
+    )
+
+    # Telegram's answer holds its lists as `List`, a `list` that is also a `TLObject`.
+    details = raw.types.PageBlockDetails(
+        blocks=List(
+            [
+                raw.types.PageBlockMap(
+                    geo=raw.types.GeoPoint(
+                        long=30.5,
+                        lat=50.4,
+                        access_hash=9,
+                        accuracy_radius=5,
+                    ),
+                    zoom=15,
+                    w=600,
+                    h=300,
+                    caption=caption,
+                ),
+            ]
+        ),
+        title=raw.types.TextPlain(text="Where"),
+    )
+
+    [query] = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(
+            Item(
+                media=None,
+                text=FormattedText(text="Where"),
+                invert_media=False,
+                rich=raw.types.RichMessage(
+                    blocks=List([details]),
+                    photos=[],
+                    documents=[],
+                ),
+            ),
+        ),
+    )
+
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMessage(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            message="",
+            random_id=0,
+            rich_message=raw.types.InputRichMessage(
+                blocks=[
+                    raw.types.PageBlockDetails(
+                        blocks=[
+                            raw.types.InputPageBlockMap(
+                                geo=raw.types.InputGeoPoint(
+                                    lat=50.4,
+                                    long=30.5,
+                                    accuracy_radius=5,
+                                ),
+                                zoom=15,
+                                w=600,
+                                h=300,
+                                caption=caption,
+                            ),
+                        ],
+                        title=raw.types.TextPlain(text="Where"),
+                    ),
+                ],
+                photos=[],
+                documents=[],
+                users=[],
+            ),
+        )
+    )
