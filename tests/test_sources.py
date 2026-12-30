@@ -5,10 +5,11 @@ from unittest.mock import MagicMock
 
 import pyrogram
 import pytest
+from structlog.testing import capture_logs
 
 from telegram_reposter import sources
 from telegram_reposter.config import ConfigError, Route, Sources
-from telegram_reposter.sources import ResolvedRoute, resolve_routes
+from telegram_reposter.sources import ResolvedRoute, reread_routes, resolve_routes
 from telegram_reposter.types import ChatIdType
 
 _NEWS: Final[Route] = Route(
@@ -238,3 +239,84 @@ async def test_every_route_that_reads_no_chat_is_named(monkeypatch: pytest.Monke
         " or one the account left"
         for name in ("art", "music")
     ]
+
+
+async def test_a_chat_gone_while_running_is_logged_and_the_rest_are_read() -> None:
+    account = _Account(member={-1002, -1003})
+    route = Route(
+        name="news",
+        sources=Sources(
+            chats=frozenset({-1001}),
+            folders=frozenset({"News"}),
+        ),
+        targets=(-1002,),
+    )
+
+    with capture_logs() as logs:
+        resolved = await reread_routes(
+            account.client,
+            routes=[route],
+            folder_chats={"News": frozenset({-1003, -1004})},
+            reading=frozenset(),
+        )
+
+    assert resolved == (
+        ResolvedRoute(
+            route=route,
+            chats=frozenset({-1001, -1003}),
+        ),
+    )
+
+    assert logs == [
+        {
+            "event": "reread_routes.missing",
+            "chat_ids": [-1001],
+            "log_level": "warning",
+        },
+    ]
+
+
+async def test_a_route_left_with_nothing_to_read_while_running_reads_nothing() -> None:
+    account = _Account(member={-1002})
+    route = Route(
+        name="news",
+        sources=Sources(folders=frozenset({"News"})),
+        targets=(-1002,),
+    )
+
+    resolved = await reread_routes(
+        account.client,
+        routes=[route],
+        folder_chats={"News": frozenset()},
+        reading=frozenset(),
+    )
+
+    assert resolved == (
+        ResolvedRoute(
+            route=route,
+            chats=frozenset(),
+        ),
+    )
+
+
+async def test_a_folder_chat_already_read_stays_read_when_the_account_s_chats_miss_it() -> None:
+    account = _Account(member={-1001, -1002})
+    route = Route(
+        name="news",
+        sources=Sources(folders=frozenset({"News"})),
+        targets=(-1002,),
+    )
+
+    resolved = await reread_routes(
+        account.client,
+        routes=[route],
+        folder_chats={"News": frozenset({-1001, -1003})},
+        reading=frozenset({-1003}),
+    )
+
+    assert resolved == (
+        ResolvedRoute(
+            route=route,
+            chats=frozenset({-1001, -1003}),
+        ),
+    )

@@ -47,10 +47,11 @@ _ALBUM_ERRORS: Final[tuple[type[Exception], ...]] = (*REQUEST_ERRORS, ValueError
 
 @dataclass(frozen=True, slots=True)
 class _Held:
-    """A live post that waits for the catch-up to end."""
+    """A live post that waits for the catch-up to end, with its items once read."""
 
     chat_id: ChatIdType
     message: types.Message
+    messages: Sequence[types.Message] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,11 @@ class Reposting:
         # Chats whose catch-up failed: their posts move no cursor, so the next start reads what this one missed.
         self._behind: set[ChatIdType] = set()
 
+    @property
+    def read(self) -> frozenset[ChatIdType]:
+        """The chats whose posts are queued."""
+        return self._read
+
     async def on_message(
         self,
         _client: pyrogram.Client,
@@ -107,11 +113,47 @@ class Reposting:
 
     async def catch_up(self) -> None:
         """Queue what each chat posted after its targets' cursors, oldest first, then let the live posts through."""
-        self._deliveries.keep_cursors(
-            {chat_id: fed_targets(chat_id, routes=self._routes).keys() for chat_id in self._read},
+        self._deliveries.keep_cursors(self._fed())
+
+        await self._catch_up(self._read)
+
+        _logger.info("Reposting.catch_up.end", behind=sorted(self._behind))
+
+    async def follow(self, routes: Sequence[ResolvedRoute]) -> None:
+        """Read what `routes` read from now on, a chat new to a target from its route's newest `initial_posts` posts.
+
+        Runs only after `catch_up` ended, one call at a time.
+        """
+        before = self._fed()
+        self._routes = routes
+        self._read = frozenset().union(*(resolved.chats for resolved in routes))
+        after = self._fed()
+
+        if after == before:
+            return
+
+        grown = [chat_id for chat_id, targets in after.items() if targets - before.get(chat_id, frozenset())]
+        taken = {chat_id: targets - after.get(chat_id, frozenset()) for chat_id, targets in before.items()}
+        shrunk = [chat_id for chat_id, targets in taken.items() if targets]
+
+        self._sender.stop_cursors(taken)
+        self._deliveries.keep_cursors(after)
+
+        _logger.info(
+            "Reposting.follow.change",
+            added=sorted(grown),
+            removed=sorted(shrunk),
         )
 
-        for chat_id in sorted(self._read):
+        self._held = deque()
+        await self._catch_up(grown)
+
+    def _fed(self) -> dict[ChatIdType, frozenset[ChatIdType]]:
+        return {chat_id: frozenset(fed_targets(chat_id, routes=self._routes)) for chat_id in self._read}
+
+    async def _catch_up(self, chats: Collection[ChatIdType]) -> None:
+        """Catch up each of `chats`, a target with no cursor there from its route's newest `initial_posts` posts."""
+        for chat_id in sorted(chats):
             # One chat that cannot be read must not keep the others from their posts.
             try:
                 await self._catch_up_chat(chat_id)
@@ -119,15 +161,23 @@ class Reposting:
                 self._behind.add(chat_id)
 
                 _logger.exception("Reposting.catch_up.error", chat_id=chat_id)
+            else:
+                self._behind.discard(chat_id)
 
         # The handler keeps adding to the list while it is emptied, so no live post passes a held one.
         while self._held:
             held = self._held.popleft()
-            await self._take(held.chat_id, message=held.message)
+            if held.messages is None:
+                await self._take(held.chat_id, message=held.message)
+                continue
+
+            self._put(
+                held.chat_id,
+                messages=held.messages,
+                targets=fed_targets(held.chat_id, routes=self._routes),
+            )
 
         self._held = None
-
-        _logger.info("Reposting.catch_up.end", behind=sorted(self._behind))
 
     async def _catch_up_chat(self, chat_id: ChatIdType) -> None:
         targets = fed_targets(chat_id, routes=self._routes)
@@ -195,6 +245,7 @@ class Reposting:
         ):
             return
 
+        caught_up: bool = self._held is None
         messages: list[types.Message] = [message]
         if message.media_group_id is not None:
             try:
@@ -214,10 +265,22 @@ class Reposting:
 
                 return
 
+        # A catch-up `follow` started while the album was read queues a target's first posts before it.
+        if caught_up and self._held is not None:
+            held = _Held(
+                chat_id=chat_id,
+                message=message,
+                messages=messages,
+            )
+
+            self._held.append(held)
+            return
+
+        # `follow` may have changed the routes while the album was read.
         self._put(
             chat_id,
             messages=messages,
-            targets=targets,
+            targets=fed_targets(chat_id, routes=self._routes),
         )
 
     def _put(

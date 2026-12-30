@@ -19,7 +19,7 @@ from telegram_reposter.deliveries import Status
 from telegram_reposter.formatted import FormattedText
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Collection, Mapping
 
     import pyrogram
     from pyrogram import types
@@ -135,7 +135,8 @@ async def read_limits(client: pyrogram.Client) -> Limits:
     )
 
 
-@dataclass(frozen=True, slots=True)
+# Hashed by identity: a set of queued posts then holds each one, whatever its items hold.
+@dataclass(frozen=True, slots=True, eq=False)
 class Post:
     """A source message, or the ids of one album, bound for one target the way `route` sends it.
 
@@ -204,6 +205,9 @@ class Sender:
         self._workers = workers
         self._queues: dict[ChatIdType, asyncio.Queue[Post]] = {}
         self._queued: set[_Key] = set()
+        self._unsettled: set[Post] = set()
+        # Queued posts whose chat was since taken out of their target: they move no cursor once settled.
+        self._taken_out: set[Post] = set()
         self._turn = asyncio.Lock()
         self._stopping = asyncio.Event()
         self._waiting_at_stop: set[ChatIdType] = set()
@@ -258,6 +262,11 @@ class Sender:
 
         queue.put_nowait(post)
         self._queued.update(_keys(post))
+        self._unsettled.add(post)
+
+    def stop_cursors(self, targets: Mapping[ChatIdType, Collection[ChatIdType]]) -> None:
+        """Keep the posts queued so far for each chat to its `targets` from moving their cursors once settled."""
+        self._taken_out.update(post for post in self._unsettled if post.target in targets.get(post.chat_id, ()))
 
     async def _serve(self, queue: asyncio.Queue[Post]) -> None:
         while True:
@@ -270,6 +279,8 @@ class Sender:
 
             await self._deliver(post)
             self._queued.difference_update(_keys(post))
+            self._unsettled.discard(post)
+            self._taken_out.discard(post)
 
     def _close(self) -> None:
         """Let each worker send what its queue holds, then end; a parked post is dropped."""
@@ -653,7 +664,7 @@ class Sender:
     ) -> None:
         self._record(post, status=status)
 
-        if post.moves_cursor:
+        if post.moves_cursor and post not in self._taken_out:
             self._deliveries.move_cursor(
                 chat_id=post.chat_id,
                 target=post.target,

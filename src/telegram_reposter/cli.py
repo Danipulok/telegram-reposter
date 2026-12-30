@@ -19,6 +19,7 @@ from telegram_reposter.client import TelegramApp, build_client
 from telegram_reposter.config import ConfigError, load_config
 from telegram_reposter.deliveries import Deliveries
 from telegram_reposter.explaining import explain
+from telegram_reposter.following import add_folder_watch
 from telegram_reposter.reposting import add_reposting
 from telegram_reposter.sending import REQUEST_ERRORS, Sender, read_limits
 from telegram_reposter.sources import resolve_routes
@@ -26,6 +27,8 @@ from telegram_reposter.sources import resolve_routes
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from telegram_reposter.following import FolderWatch
+    from telegram_reposter.reposting import Reposting
     from telegram_reposter.sources import ResolvedRoute
 
 __all__ = [
@@ -282,6 +285,12 @@ async def _serve(
             chance=random.Random(),
         )
 
+        watch = add_folder_watch(
+            client,
+            routes=[resolved.route for resolved in routes],
+            reposting=reposting,
+        )
+
         _logger.info(
             "_serve.ready",
             routes={resolved.route.name: len(resolved.chats) for resolved in routes},
@@ -289,7 +298,12 @@ async def _serve(
         # Only `idle` turns Ctrl+C and `SIGTERM` into a clean stop, so the catch-up runs beside it.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/methods/utilities/idle.py#L83
         async with asyncio.TaskGroup() as tasks:
-            catching_up = tasks.create_task(reposting.catch_up())
+            catching_up = tasks.create_task(
+                _keep_up(
+                    reposting,
+                    watch=watch,
+                )
+            )
 
             # `kurigram` leaves `idle` unannotated.
             await pyrogram.idle()  # type: ignore[no-untyped-call]
@@ -302,3 +316,12 @@ async def _serve(
         #  leaving `async with client` would hand them over only after.
         #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/dispatcher.py#L415-L439
         await client.dispatcher.stop(clear_handlers=False)
+
+
+async def _keep_up(
+    reposting: Reposting,
+    *,
+    watch: FolderWatch,
+) -> None:
+    await reposting.catch_up()
+    await watch.run()

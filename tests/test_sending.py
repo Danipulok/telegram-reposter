@@ -463,6 +463,84 @@ async def test_a_post_is_queued_once_and_counts_as_handled_until_its_row_is_writ
     assert (queued, other_target, sent) == (True, False, True)
 
 
+async def test_two_posts_sharing_a_message_are_both_sent(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        sender.put(_post(10, target=-2001))
+
+        album = Post(
+            chat_id=_SOURCE_ID,
+            message_ids=(8, 10),
+            target=-2001,
+            route=_NEWS,
+        )
+
+        sender.put(album)
+
+    assert _forwarded(client) == [
+        _Forward(target=-2001, message_ids=[10]),
+        _Forward(target=-2001, message_ids=[8, 10]),
+    ]
+
+
+async def test_a_post_of_a_pair_still_fed_moves_its_cursor(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        sender.put(_post(10, target=-2001))
+        sender.put(_post(10, target=-2002))
+        sender.stop_cursors({_SOURCE_ID: [-2001]})
+
+    cursors = [
+        deliveries.cursor(
+            chat_id=_SOURCE_ID,
+            target=target,
+        )
+        for target in (-2001, -2002)
+    ]
+
+    assert cursors == [None, 10]
+
+
+async def test_a_post_taken_out_moves_no_cursor_after_another_sharing_its_message_settles(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        album = Post(
+            chat_id=_SOURCE_ID,
+            message_ids=(8, 10),
+            target=-2001,
+            route=_NEWS,
+        )
+
+        sender.put(album)
+        sender.put(_post(10, target=-2001))
+        sender.stop_cursors({_SOURCE_ID: [-2001]})
+
+    cursor = deliveries.cursor(
+        chat_id=_SOURCE_ID,
+        target=-2001,
+    )
+
+    assert cursor is None
+
+
 async def test_the_account_sends_one_post_at_a_time_across_targets(
     client: MagicMock,
     deliveries: Deliveries,

@@ -1334,3 +1334,759 @@ async def test_the_posts_of_a_template_route_get_different_signatures(
     texts = {sent_call.args[0].message for sent_call in client.invoke.await_args_list}
 
     assert texts == {"Hello A", "Hello B"}
+
+
+async def _follow(
+    client: MagicMock,
+    *,
+    routes: list[ResolvedRoute],
+    changes: Sequence[list[ResolvedRoute]],
+    deliveries: Deliveries,
+    messages: Sequence[types.Message] = (),
+) -> None:
+    """Catch up on `routes`, hand each of `changes` over in turn, then hand `messages` over and stop."""
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=routes,
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        handler = client.add_handler.call_args.args[0]
+        await reposting.catch_up()
+
+        for change in changes:
+            await reposting.follow(change)
+
+        for message in messages:
+            await handler.callback(client, message)
+
+
+def _news_reading(
+    chats: frozenset[int],
+    *,
+    initial_posts: int = 1,
+) -> ResolvedRoute:
+    return _route(
+        "news",
+        chats=chats,
+        targets=(-2001,),
+        initial_posts=initial_posts,
+    )
+
+
+async def test_a_chat_added_while_running_gets_its_newest_initial_posts_then_its_new_ones(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[5, 6])
+
+    await _follow(
+        client,
+        routes=[_news_reading(frozenset({_SOURCE_ID}))],
+        changes=[[_news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))]],
+        deliveries=deliveries,
+        messages=_posts(_OTHER_SOURCE_ID, message_ids=[7]),
+    )
+
+    assert _by_target(client) == {-2001: [[6], [7]]}
+
+    # The start reads the first chat; the change reads only the chat it added.
+    assert [history_call.args[0] for history_call in client.get_chat_history.call_args_list] == [
+        _SOURCE_ID,
+        _SOURCE_ID,
+        _OTHER_SOURCE_ID,
+        _OTHER_SOURCE_ID,
+    ]
+
+
+async def test_routes_handed_over_again_unchanged_log_no_change(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    news = _news_reading(frozenset({_SOURCE_ID}))
+
+    with capture_logs() as logs:
+        await _follow(
+            client,
+            routes=[news],
+            changes=[[news]],
+            deliveries=deliveries,
+        )
+
+    assert [log for log in logs if log["event"] == "Reposting.follow.change"] == []
+
+
+async def test_a_chat_taken_out_while_running_is_no_longer_read(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    await _follow(
+        client,
+        routes=[_news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))],
+        changes=[[_news_reading(frozenset({_OTHER_SOURCE_ID}))]],
+        deliveries=deliveries,
+        messages=[
+            *_posts(_SOURCE_ID, message_ids=[7]),
+            *_posts(_OTHER_SOURCE_ID, message_ids=[8]),
+        ],
+    )
+
+    assert _sent(client) == {_OTHER_SOURCE_ID: Counter([8])}
+
+
+async def test_a_chat_taken_out_while_its_post_is_sent_gets_only_its_newest_posts_when_put_back_at_the_next_start(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[3])
+    both = _news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))
+    sending = asyncio.Event()
+    taken_out = asyncio.Event()
+
+    async def send_once_taken_out(
+        query: raw.functions.messages.ForwardMessages,
+        *,
+        sleep_threshold: int,
+    ) -> None:
+        assert (_chat_id(query.from_peer), sleep_threshold) == (_SOURCE_ID, 0)
+
+        sending.set()
+        await taken_out.wait()
+
+    client.invoke.side_effect = send_once_taken_out
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=[both],
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        await reposting.catch_up()
+        await sending.wait()
+        await reposting.follow([_news_reading(frozenset({_OTHER_SOURCE_ID}))])
+
+        taken_out.set()
+
+    client.invoke.side_effect = None
+    history[_SOURCE_ID] += _posts(_SOURCE_ID, message_ids=[4, 5, 6])
+
+    await _hand_over(
+        client,
+        routes=[both],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {-2001: [[3], [6]]}
+
+
+async def test_a_chat_a_second_route_starts_reading_while_running_gets_that_route_s_initial_posts(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[3])
+    first = _route(
+        "first",
+        chats=frozenset({_SOURCE_ID}),
+        targets=(-2001,),
+    )
+
+    await _follow(
+        client,
+        routes=[
+            first,
+            _route(
+                "second",
+                chats=frozenset({_OTHER_SOURCE_ID}),
+                targets=(-2002,),
+                initial_posts=1,
+            ),
+        ],
+        changes=[
+            [
+                first,
+                _route(
+                    "second",
+                    chats=frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}),
+                    targets=(-2002,),
+                    initial_posts=1,
+                ),
+            ],
+        ],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {-2002: [[3]]}
+
+
+async def test_a_chat_read_by_one_route_and_added_to_or_taken_from_another_is_logged_as_a_change(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    first = _route(
+        "first",
+        chats=frozenset({_SOURCE_ID}),
+        targets=(-2001,),
+    )
+
+    second = _route(
+        "second",
+        chats=frozenset({_OTHER_SOURCE_ID}),
+        targets=(-2002,),
+    )
+
+    second_with_both = _route(
+        "second",
+        chats=frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}),
+        targets=(-2002,),
+    )
+
+    with capture_logs() as logs:
+        await _follow(
+            client,
+            routes=[first, second],
+            changes=[[first, second_with_both], [first, second]],
+            deliveries=deliveries,
+        )
+
+    changes = [(log["added"], log["removed"]) for log in logs if log["event"] == "Reposting.follow.change"]
+
+    assert changes == [([_SOURCE_ID], []), ([], [_SOURCE_ID])]
+
+
+async def test_a_live_post_waits_behind_the_initial_posts_of_a_chat_added_while_running(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[5, 6])
+    reading = client.get_chat_history.side_effect
+
+    async def get_chat_history(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        # 7 comes live while the added chat's posts are read.
+        if reverse:
+            handler = client.add_handler.call_args.args[0]
+            await handler.callback(client, *_posts(_OTHER_SOURCE_ID, message_ids=[7]))
+
+        async for message in reading(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    client.get_chat_history.side_effect = get_chat_history
+
+    await _follow(
+        client,
+        routes=[_news_reading(frozenset({_SOURCE_ID}))],
+        changes=[[_news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}), initial_posts=2)]],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {-2001: [[5], [6], [7]]}
+
+
+async def test_an_album_whose_chat_is_taken_out_while_it_is_read_is_not_sent(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    items = _albums(client, albums={1: [7, 8]})
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=[_news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))],
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        async def take_the_chat_out_then_read(
+            *,
+            chat_id: int,
+            message_id: int,
+        ) -> list[types.Message]:
+            assert (chat_id, message_id) == (_SOURCE_ID, 7)
+
+            await reposting.follow([_news_reading(frozenset({_OTHER_SOURCE_ID}))])
+            return list(items.values())
+
+        client.get_media_group.side_effect = take_the_chat_out_then_read
+
+        await reposting.catch_up()
+
+        handler = client.add_handler.call_args.args[0]
+        await handler.callback(client, items[7])
+
+    assert _forwards(client) == []
+
+
+async def test_an_album_read_while_a_chat_added_by_a_change_catches_up_waits_behind_its_initial_posts(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    items = _albums(client, albums={1: [7, 8]})
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[5])
+    news = _news_reading(frozenset({_SOURCE_ID}))
+    second = _route(
+        "second",
+        chats=frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}),
+        targets=(-2002,),
+        initial_posts=2,
+    )
+
+    read = client.get_chat_history.side_effect
+    album_read = asyncio.Event()
+    catching_up = asyncio.Event()
+    album_taken = asyncio.Event()
+
+    async def let_the_album_in_then_read(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        if chat_id == _OTHER_SOURCE_ID:
+            catching_up.set()
+            await album_taken.wait()
+
+        async for message in read(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    async def read_once_catching_up(
+        *,
+        chat_id: int,
+        message_id: int,
+    ) -> list[types.Message]:
+        assert (chat_id, message_id) == (_SOURCE_ID, 7)
+
+        album_read.set()
+        await catching_up.wait()
+        return [items[7], items[8]]
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=[news],
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        handler = client.add_handler.call_args.args[0]
+        await reposting.catch_up()
+
+        history[_SOURCE_ID] += [*_posts(_SOURCE_ID, message_ids=[6]), items[7], items[8]]
+        client.get_chat_history.side_effect = let_the_album_in_then_read
+        client.get_media_group.side_effect = read_once_catching_up
+
+        async def take_the_album() -> None:
+            await handler.callback(client, items[7])
+            album_taken.set()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(take_the_album())
+            await album_read.wait()
+            await reposting.follow([news, second])
+
+    assert _by_target(client) == {
+        -2001: [[5], [6], [7, 8]],
+        -2002: [[6], [7, 8]],
+    }
+
+
+async def test_an_album_of_an_untouched_chat_read_while_a_change_catches_up_is_sent_after_it(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    items = _albums(client, albums={1: [7, 8]})
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[5])
+    read = client.get_chat_history.side_effect
+    album_read = asyncio.Event()
+    catching_up = asyncio.Event()
+    album_taken = asyncio.Event()
+
+    async def let_the_album_in_then_read(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        catching_up.set()
+        await album_taken.wait()
+
+        async for message in read(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    async def read_once_catching_up(
+        *,
+        chat_id: int,
+        message_id: int,
+    ) -> list[types.Message]:
+        assert (chat_id, message_id) == (_SOURCE_ID, 7)
+
+        album_read.set()
+        await catching_up.wait()
+        return [items[7], items[8]]
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=[_news_reading(frozenset({_SOURCE_ID}))],
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        handler = client.add_handler.call_args.args[0]
+        await reposting.catch_up()
+
+        client.get_chat_history.side_effect = let_the_album_in_then_read
+        client.get_media_group.side_effect = read_once_catching_up
+
+        async def take_the_album() -> None:
+            await handler.callback(client, items[7])
+            album_taken.set()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(take_the_album())
+            await album_read.wait()
+            await reposting.follow([_news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))])
+
+    assert _by_target(client) == {-2001: [[5], [7, 8]]}
+
+
+async def test_an_album_coming_item_by_item_during_a_catch_up_is_read_once(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    items = _albums(client, albums={1: [7, 8, 9]})
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[5])
+    read = client.get_chat_history.side_effect
+
+    async def hand_the_album_over_then_read(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        if reverse and chat_id == _OTHER_SOURCE_ID:
+            handler = client.add_handler.call_args.args[0]
+            for item in items.values():
+                await handler.callback(client, item)
+
+        async for message in read(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    client.get_chat_history.side_effect = hand_the_album_over_then_read
+
+    await _follow(
+        client,
+        routes=[_news_reading(frozenset({_SOURCE_ID}))],
+        changes=[[_news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))]],
+        deliveries=deliveries,
+    )
+
+    assert (_by_target(client), client.get_media_group.await_count) == ({-2001: [[5], [7, 8, 9]]}, 1)
+
+
+async def test_an_album_held_behind_a_catch_up_is_sent_without_being_read_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    items = _albums(client, albums={1: [7, 8]})
+    history[_OTHER_SOURCE_ID] = _posts(_OTHER_SOURCE_ID, message_ids=[5])
+    read = client.get_chat_history.side_effect
+    album_read = asyncio.Event()
+    catching_up = asyncio.Event()
+    album_taken = asyncio.Event()
+    album_reads: list[int] = []
+
+    async def let_the_album_in_then_read(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        catching_up.set()
+        await album_taken.wait()
+
+        async for message in read(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    async def read_once_then_time_out(
+        *,
+        chat_id: int,
+        message_id: int,
+    ) -> list[types.Message]:
+        album_reads.append(message_id)
+        if len(album_reads) > 1:
+            msg: str = "Request timed out"
+            raise TimeoutError(msg)
+
+        assert chat_id == _SOURCE_ID
+
+        album_read.set()
+        await catching_up.wait()
+        return [items[7], items[8]]
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=[_news_reading(frozenset({_SOURCE_ID}))],
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        handler = client.add_handler.call_args.args[0]
+        await reposting.catch_up()
+
+        client.get_chat_history.side_effect = let_the_album_in_then_read
+        client.get_media_group.side_effect = read_once_then_time_out
+
+        async def take_the_album() -> None:
+            await handler.callback(client, items[7])
+            album_taken.set()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(take_the_album())
+            await album_read.wait()
+            await reposting.follow([_news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))])
+
+    assert (_by_target(client), album_reads) == ({-2001: [[5], [7, 8]]}, [7])
+
+
+async def test_a_chat_put_back_unread_while_its_old_post_is_sent_gets_only_its_newest_posts_at_the_next_start(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[3])
+    both = _news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))
+    read = client.get_chat_history.side_effect
+    sending = asyncio.Event()
+    put_back = asyncio.Event()
+
+    async def send_once_put_back(
+        query: raw.functions.messages.ForwardMessages,
+        *,
+        sleep_threshold: int,
+    ) -> None:
+        assert (_chat_id(query.from_peer), sleep_threshold) == (_SOURCE_ID, 0)
+
+        sending.set()
+        await put_back.wait()
+
+    client.invoke.side_effect = send_once_put_back
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=[both],
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        await reposting.catch_up()
+        await sending.wait()
+        await reposting.follow([_news_reading(frozenset({_OTHER_SOURCE_ID}))])
+
+        history[_SOURCE_ID] += _posts(_SOURCE_ID, message_ids=[4, 5, 6])
+        client.get_chat_history.side_effect = FloodWait(value=600)
+
+        await reposting.follow([both])
+
+        put_back.set()
+
+    client.invoke.side_effect = None
+    client.get_chat_history.side_effect = read
+
+    await _hand_over(
+        client,
+        routes=[both],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {-2001: [[3], [6]]}
+
+
+@pytest.mark.parametrize(
+    ("refused_reads", "sent"),
+    [
+        pytest.param(frozenset({False}), [[7]], id="newest-posts"),
+        pytest.param(frozenset({True}), [[6], [7]], id="posts-after-them"),
+    ],
+)
+async def test_a_chat_put_back_that_could_not_be_read_is_read_from_where_its_catch_up_began_at_the_next_start(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+    *,
+    refused_reads: frozenset[bool],
+    sent: list[list[int]],
+) -> None:
+    both = _news_reading(frozenset({_SOURCE_ID, _OTHER_SOURCE_ID}))
+    read = client.get_chat_history.side_effect
+
+    async def refuse(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        if reverse in refused_reads:
+            raise FloodWait(value=600)
+
+        async for message in read(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        reposting = add_reposting(
+            client,
+            routes=[both],
+            sender=sender,
+            deliveries=deliveries,
+            chance=random.Random(0),
+        )
+
+        await reposting.catch_up()
+        await reposting.follow([_news_reading(frozenset({_OTHER_SOURCE_ID}))])
+
+        history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[4, 5, 6])
+        client.get_chat_history.side_effect = refuse
+
+        await reposting.follow([both])
+
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[4, 5, 6, 7])
+    client.get_chat_history.side_effect = read
+    await _hand_over(
+        client,
+        routes=[both],
+        deliveries=deliveries,
+    )
+
+    assert _by_target(client) == {-2001: sent}
+
+
+async def test_a_chat_read_while_running_after_it_could_not_be_read_at_start_moves_its_cursors_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+    history: dict[ChatIdType, list[types.Message]],
+) -> None:
+    history[_SOURCE_ID] = _posts(_SOURCE_ID, message_ids=[1, 2])
+    read = client.get_chat_history.side_effect
+    refused: list[ChatIdType] = []
+
+    async def refuse_the_first_read(
+        chat_id: ChatIdType,
+        *,
+        min_id: int = 0,
+        reverse: bool = False,
+    ) -> AsyncGenerator[types.Message]:
+        if not refused:
+            refused.append(chat_id)
+            raise FloodWait(value=600)
+
+        async for message in read(
+            chat_id,
+            min_id=min_id,
+            reverse=reverse,
+        ):
+            yield message
+
+    client.get_chat_history.side_effect = refuse_the_first_read
+    news = _news_reading(frozenset({_SOURCE_ID}))
+    second = _route(
+        "second",
+        chats=frozenset({_SOURCE_ID}),
+        targets=(-2002,),
+    )
+
+    await _follow(
+        client,
+        routes=[news],
+        changes=[[news, second]],
+        deliveries=deliveries,
+        messages=_posts(_SOURCE_ID, message_ids=[3]),
+    )
+
+    assert refused == [_SOURCE_ID]
+    assert {
+        target: deliveries.cursor(
+            chat_id=_SOURCE_ID,
+            target=target,
+        )
+        for target in (-2001, -2002)
+    } == {-2001: 3, -2002: 3}
