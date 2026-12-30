@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import dataclasses
+import itertools
 import tempfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -26,11 +27,11 @@ if TYPE_CHECKING:
 
     from telegram_reposter.config import Route
     from telegram_reposter.deliveries import Deliveries
-    from telegram_reposter.rewriting import Item
     from telegram_reposter.types import ChatIdType
 
 __all__ = [
     "REQUEST_ERRORS",
+    "Item",
     "Limits",
     "Post",
     "Sender",
@@ -133,6 +134,22 @@ async def read_limits(client: pyrogram.Client) -> Limits:
         caption=numbers[caption_key],
         message=numbers[message_key],
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    """One message of a post to send anew: the source's media, and its text as the route makes it.
+
+    `download_from` is the source message, or a rich message's file id, when its chat restricts forwarding, so its photo
+    or document is downloaded and uploaded again. Items of one `group` go out as one message, an album when they are
+    several; a post's own items are all one group, a rich message sent as ordinary messages is one group per message.
+    """
+
+    media: raw.base.MessageMedia | None
+    text: FormattedText
+    invert_media: bool
+    download_from: types.Message | str | None = None
+    group: int = 0
 
 
 # Hashed by identity: a set of queued posts then holds each one, whatever its items hold.
@@ -472,7 +489,7 @@ class Sender:
 
     async def _downloaded(
         self,
-        message: types.Message,
+        message: types.Message | str,
         *,
         media: raw.types.MessageMediaPhoto | raw.types.MessageMediaDocument,
         chat_id: ChatIdType,
@@ -489,6 +506,10 @@ class Sender:
         # A file reference expires after a while, so a post that waited long in the queue reads its message again.
         #  https://core.telegram.org/api/file-references
         except FileReferenceExpired:
+            # A rich message's file is known only by its id, which carries the expired reference too.
+            if isinstance(message, str):
+                raise
+
             fresh = await self._client.get_messages(
                 chat_id=chat_id,
                 message_ids=message.id,
@@ -553,12 +574,40 @@ class Sender:
         *,
         items: list[Item],
     ) -> list[_RequestType]:
-        """The new messages of `post`: its media with their captions, then each caption too long for its media, then
-        a text too long for one message, cut into pieces."""
+        """The new messages of `post`, group by group: its media with their captions, then each caption too long for
+        its media, then a text too long for one message, cut into pieces."""
         # `resolve_peer` returns `None` only for a `None` id, as in `_forward`.
         peer: raw.base.InputPeer = await self._client.resolve_peer(post.target)  # type: ignore[assignment]
         source: raw.base.InputPeer = await self._client.resolve_peer(post.chat_id)  # type: ignore[assignment]
 
+        # A rich message sent as ordinary messages is one source message cut into several items.
+        message_ids = post.message_ids if len(post.message_ids) == len(items) else (post.message_ids[0],) * len(items)
+
+        requests: list[_RequestType] = []
+        for _, grouped in itertools.groupby(
+            zip(message_ids, items, strict=True),
+            key=lambda pair: pair[1].group,
+        ):
+            group = list(grouped)
+            requests.extend(
+                self._group(
+                    [item for _, item in group],
+                    message_ids=[message_id for message_id, _ in group],
+                    peer=peer,
+                    source=source,
+                )
+            )
+
+        return requests
+
+    def _group(
+        self,
+        items: list[Item],
+        *,
+        message_ids: list[int],
+        peer: raw.base.InputPeer,
+        source: raw.base.InputPeer,
+    ) -> list[_RequestType]:
         first = items[0]
         if len(items) == 1 and (first.media is None or isinstance(first.media, raw.types.MessageMediaWebPage)):
             return [
@@ -572,7 +621,7 @@ class Sender:
                     entities=_entities(
                         piece,
                         source=source,
-                        message_id=post.message_ids[0],
+                        message_id=message_ids[0],
                     ),
                 )
                 for index, piece in enumerate(first.text.split(self._limits.message))
@@ -581,15 +630,15 @@ class Sender:
         captions = [item.text if len(item.text.text) <= self._limits.caption else _NOTHING for item in items]
         requests: list[_RequestType] = [
             self._media(
-                post,
-                items=items,
+                items,
+                message_ids=message_ids,
                 peer=peer,
                 source=source,
                 captions=captions,
             ),
         ]
 
-        for message_id, item, caption in zip(post.message_ids, items, captions, strict=True):
+        for message_id, item, caption in zip(message_ids, items, captions, strict=True):
             if caption is not item.text:
                 requests.extend(
                     raw.functions.messages.SendMessage(
@@ -610,16 +659,16 @@ class Sender:
 
     def _media(
         self,
-        post: Post,
-        *,
         items: list[Item],
+        *,
+        message_ids: list[int],
         peer: raw.base.InputPeer,
         source: raw.base.InputPeer,
         captions: list[FormattedText],
     ) -> raw.functions.messages.SendMedia | raw.functions.messages.SendMultiMedia:
         if len(items) > 1:
             album: list[raw.types.InputSingleMedia] = []
-            for message_id, item, caption in zip(post.message_ids, items, captions, strict=True):
+            for message_id, item, caption in zip(message_ids, items, captions, strict=True):
                 single = raw.types.InputSingleMedia(
                     media=_input_media(item.media),
                     random_id=self._client.rnd_id(),
@@ -649,7 +698,7 @@ class Sender:
             entities=_entities(
                 captions[0],
                 source=source,
-                message_id=post.message_ids[0],
+                message_id=message_ids[0],
             ),
         )
 

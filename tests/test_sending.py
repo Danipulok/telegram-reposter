@@ -23,8 +23,7 @@ from structlog.testing import capture_logs
 from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.deliveries import Deliveries, Status, StoreError
 from telegram_reposter.formatted import FormattedText
-from telegram_reposter.rewriting import Item
-from telegram_reposter.sending import Limits, Post, Sender, read_limits
+from telegram_reposter.sending import Item, Limits, Post, Sender, read_limits
 from telegram_reposter.types import ChatIdType
 from tests.builders.tree import build_tree
 
@@ -1904,6 +1903,31 @@ async def test_a_protected_file_whose_reference_expired_after_its_message_was_de
     assert _statuses(store_file) == {-2001: {7: "failed"}}
 
 
+async def test_a_rich_message_file_whose_reference_expired_fails_without_reading_the_message_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+    _expire_first_download(client, telegram=telegram)
+
+    # A rich message's file is downloaded by its file id, which `kurigram` gives for each file block.
+    [item] = _protected_album()[:1]
+    rich_item = dataclasses.replace(
+        item,
+        download_from="AgACAgIAAxkBAAEB",
+    )
+
+    await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(rich_item,),
+    )
+
+    client.get_messages.assert_not_awaited()
+    assert _statuses(store_file) == {-2001: {7: "failed"}}
+
+
 @pytest.mark.parametrize(
     ("position", "swapped"),
     [
@@ -2199,3 +2223,47 @@ async def test_a_protected_file_on_its_way_to_one_target_holds_no_other_target(
 
     # Both targets share the post, so the file one uploads must not leak into the other's.
     assert post.anew == _protected_album()[:1]
+
+
+async def test_a_rich_message_sent_as_ordinary_messages_is_one_request_per_group_each_naming_its_one_source(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    mention = raw.types.MessageEntityMentionName(
+        offset=0,
+        length=6,
+        user_id=5,
+    )
+
+    photo = raw.types.MessageMediaPhoto(photo=_PHOTO)
+    items = (
+        _item(None),
+        dataclasses.replace(_item(photo), group=1),
+        dataclasses.replace(_item(photo, text=""), group=1),
+        Item(
+            media=None,
+            text=FormattedText.from_telegram("Mirror", entities=[mention]),
+            invert_media=False,
+            group=2,
+        ),
+    )
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        sender.put(
+            Post(
+                chat_id=_SOURCE_ID,
+                message_ids=(7,),
+                target=-2001,
+                route=_COPY,
+                anew=items,
+            )
+        )
+
+    queries = [sent_call.args[0] for sent_call in client.invoke.await_args_list]
+
+    assert [type(query).__name__ for query in queries] == ["SendMessage", "SendMultiMedia", "SendMessage"]
+    assert queries[2].entities == [_mention(7)]

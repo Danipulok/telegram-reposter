@@ -1,13 +1,14 @@
 from collections.abc import Sequence
 from typing import Final
+from unittest.mock import MagicMock
 
 import pytest
-from pyrogram import enums, types
+from pyrogram import enums, raw, types
 from pyrogram.types.messages_and_media.message import Str
 
 from telegram_reposter.config import Route
 from telegram_reposter.filters import refusal
-from tests.builders.rich import build_rich_text
+from tests.builders.rich import build_post, build_rich_text
 
 # An emoji is two UTF-16 units, so an entity after it starts one past its index in a Python `str`.
 _PROMO_LINK: Final[str] = "🔥 see https://shop.example/a?utm_campaign=promo now"
@@ -237,3 +238,22 @@ def test_a_route_leaves_out_a_post_by_its_first_matching_rule(
     rule: str | None,
 ) -> None:
     assert refusal(route, messages=messages) == rule
+
+
+async def test_a_bare_link_with_styled_words_in_a_rich_post_is_read_by_its_address(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockParagraph(
+                    text=raw.types.TextAutoUrl(
+                        text=raw.types.TextBold(text=raw.types.TextPlain(text="https://shop.example/a"))
+                    ),
+                ),
+            ],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    assert refusal(_route(skip_link_patterns=["shop"]), messages=[message]) == "skip_link_patterns shop"

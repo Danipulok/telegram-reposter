@@ -16,6 +16,16 @@
       "title": "Mode",
       "type": "string"
     },
+    "Rich": {
+      "description": "How a route sends a rich message: whole, its blocks as ordinary messages in order, or its photos and videos as\nalbums under its whole text.",
+      "enum": [
+        "whole",
+        "messages",
+        "albums"
+      ],
+      "title": "Rich",
+      "type": "string"
+    },
     "RouteNameType": {
       "type": "string"
     },
@@ -180,6 +190,10 @@
             }
           ],
           "default": null
+        },
+        "rich": {
+          "$ref": "#/$defs/Rich",
+          "default": "whole"
         }
       },
       "additionalProperties": false
@@ -294,6 +308,10 @@
             }
           ],
           "default": null
+        },
+        "rich": {
+          "$ref": "#/$defs/Rich",
+          "default": "whole"
         },
         "use": {
           "type": "array",

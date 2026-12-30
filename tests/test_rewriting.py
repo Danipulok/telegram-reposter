@@ -1,12 +1,16 @@
 import random
 from typing import Any, Final
+from unittest.mock import MagicMock
 
 import pytest
+from inline_snapshot import snapshot
 from pyrogram import enums, raw, types
 
-from telegram_reposter.config import Mode, Route, Sources
+from telegram_reposter.config import Mode, Rich, Route, Sources
 from telegram_reposter.formatted import FormattedText
-from telegram_reposter.rewriting import Item, rewritten
+from telegram_reposter.rewriting import rewritten
+from telegram_reposter.sending import Item
+from tests.builders.rich import build_caption, build_photo, build_post, build_rich_post
 
 _PHOTO: Final[raw.types.MessageMediaPhoto] = raw.types.MessageMediaPhoto(
     photo=raw.types.Photo(
@@ -71,6 +75,7 @@ def _route(
     words: dict[str, str] | None = None,
     patterns: dict[str, str] | None = None,
     template: dict[str, Any] | None = None,
+    rich: Rich = Rich.WHOLE,
 ) -> Route:
     return Route.model_validate(
         {
@@ -81,6 +86,7 @@ def _route(
             "replace_words": words or {},
             "replace_patterns": patterns or {},
             "template": template,
+            "rich": rich,
         },
     )
 
@@ -820,3 +826,231 @@ def test_the_replacements_still_apply_where_the_template_cannot() -> None:
     )
 
     assert [item.text.text for item in items] == ["Mirror"]
+
+
+async def test_a_rich_post_sent_as_ordinary_messages_gets_its_replacements_and_template(client: MagicMock) -> None:
+    items = rewritten(
+        _route(
+            words={"Source": "Mirror"},
+            template={"text": "{text}\n\nMine"},
+            rich=Rich.MESSAGES,
+        ),
+        messages=[await build_rich_post(client)],
+        chance=random.Random(0),
+    )
+
+    assert [(item.group, item.text.text) for item in items] == snapshot(
+        [
+            (
+                0,
+                """\
+About the art
+• Mirror
+• Join
+
+Mine\
+""",
+            ),
+            (
+                1,
+                """\
+Shed skin
+Molting time\
+""",
+            ),
+            (1, ""),
+            (2, "Art by Ann"),
+        ]
+    )
+
+
+async def test_words_of_a_rich_post_a_pattern_removes_whole_are_not_sent_as_an_empty_message(client: MagicMock) -> None:
+    items = rewritten(
+        _route(
+            patterns={"(?m)^Art by .*": ""},
+            rich=Rich.MESSAGES,
+        ),
+        messages=[await build_rich_post(client)],
+        chance=random.Random(0),
+    )
+
+    assert [(item.group, item.media is None, item.text.text) for item in items] == snapshot(
+        [
+            (
+                0,
+                True,
+                """\
+About the art
+• Source
+• Join\
+""",
+            ),
+            (
+                1,
+                False,
+                """\
+Shed skin
+Molting time\
+""",
+            ),
+            (1, False, ""),
+        ]
+    )
+
+
+async def test_paragraphs_between_files_a_replacement_leaves_blank_are_not_sent_and_take_no_template(
+    client: MagicMock,
+) -> None:
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockPhoto(
+                    photo_id=11,
+                    caption=build_caption(raw.types.TextEmpty()),
+                ),
+                raw.types.PageBlockParagraph(text=raw.types.TextPlain(text="Ad")),
+                raw.types.PageBlockParagraph(text=raw.types.TextPlain(text="Ad")),
+                raw.types.PageBlockPhoto(
+                    photo_id=12,
+                    caption=build_caption(raw.types.TextEmpty()),
+                ),
+                raw.types.PageBlockParagraph(text=raw.types.TextPlain(text="Bye")),
+            ],
+            photos=[build_photo(11), build_photo(12)],
+            documents=[],
+        ),
+    )
+
+    items = rewritten(
+        _route(
+            words={"Ad": ""},
+            template={"text": "{text} Mine"},
+            rich=Rich.MESSAGES,
+        ),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert [(item.media is None, item.text.text) for item in items] == [(False, ""), (False, ""), (True, "Bye Mine")]
+
+
+async def test_a_template_goes_under_the_file_when_a_replacement_leaves_no_words(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockParagraph(text=raw.types.TextPlain(text="Ad")),
+                raw.types.PageBlockPhoto(
+                    photo_id=11,
+                    caption=build_caption(raw.types.TextEmpty()),
+                ),
+            ],
+            photos=[build_photo(11)],
+            documents=[],
+        ),
+    )
+
+    items = rewritten(
+        _route(
+            words={"Ad": ""},
+            template={"text": "{text}Mine"},
+            rich=Rich.MESSAGES,
+        ),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert [(item.media is None, item.text.text) for item in items] == [(False, "Mine")]
+
+
+@pytest.mark.parametrize(
+    "protected",
+    [
+        pytest.param(False, id="open"),
+        pytest.param(True, id="protected"),
+    ],
+)
+async def test_only_a_protected_rich_post_sent_as_ordinary_messages_downloads_its_files(
+    client: MagicMock,
+    *,
+    protected: bool,
+) -> None:
+    message = await build_rich_post(client)
+    message.has_protected_content = protected
+
+    items = rewritten(
+        _route(rich=Rich.MESSAGES),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert [item.download_from is not None for item in items] == [False, protected, protected, False]
+
+
+async def test_a_rich_post_whose_every_word_a_pattern_removes_is_still_sent_anew(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[raw.types.PageBlockParagraph(text=raw.types.TextPlain(text="Art by Ann"))],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    items = rewritten(
+        _route(
+            patterns={"Art by .*": ""},
+            rich=Rich.MESSAGES,
+        ),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert [item.text.text for item in items] == [""]
+
+
+def test_an_ordinary_post_on_a_route_that_flattens_rich_posts_is_rewritten_as_usual() -> None:
+    (item,) = rewritten(
+        _route(
+            words={"Source": "Mirror"},
+            rich=Rich.MESSAGES,
+        ),
+        messages=[_message("Source")],
+        chance=random.Random(0),
+    )
+
+    assert item.text.text == "Mirror"
+
+
+@pytest.mark.parametrize(
+    "rich",
+    [
+        pytest.param(Rich.MESSAGES, id="messages"),
+        pytest.param(Rich.ALBUMS, id="albums"),
+    ],
+)
+async def test_a_rich_post_with_no_words_and_no_files_is_copied_as_it_is(
+    client: MagicMock,
+    *,
+    rich: Rich,
+) -> None:
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[raw.types.PageBlockDivider()],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    items = rewritten(
+        _route(
+            template=_BOLD_SIGNATURE,
+            rich=rich,
+        ),
+        messages=[message],
+        chance=random.Random(0),
+    )
+
+    assert items == ()
