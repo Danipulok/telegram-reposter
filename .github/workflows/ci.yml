@@ -63,6 +63,22 @@ jobs:
       - run: just install-typecheck
       - run: just typecheck
 
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/setup-just
+      - run: just image
+
+      - run: just image-git "$COMMIT"
+        env:
+          COMMIT: ${{ github.sha }}
+
   test:
     # The Ubuntu and Windows jobs keep the names the `main` ruleset requires.
     name: Test Python ${{ matrix.python-version }}${{ matrix.system.suffix }}
