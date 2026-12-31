@@ -14,3 +14,5 @@ just ci
 `just links` checks every link in the Markdown files; it needs [`lychee`](https://github.com/lycheeverse/lychee#installation).
 
 `just docs-serve` shows this site at `http://localhost:8000` and rebuilds it on every change; `just docs-build` builds it into `site/` and fails on a link to a page or a heading that does not exist.
+
+`just docs-banner` draws `docs/assets/banner.png` and `docs/assets/logo.png` again from `scripts/banner/` after a change there; it needs Chrome (`CHROME` names another binary) and the network for the fonts.

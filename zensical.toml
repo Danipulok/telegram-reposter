@@ -23,7 +23,8 @@ nav = [
 
 [project.theme]
 custom_dir = "overrides"
-icon.logo = "lucide/send"
+logo = "assets/logo.png"
+favicon = "assets/logo.png"
 features = [
   "content.action.edit",
   "content.code.copy",

@@ -10,6 +10,8 @@ export UV_LOCKED := if env("CI", "") != "" { "true" } else { "false" }
 
 code_dirs := "src tests benchmarks"
 git_cliff := "uvx git-cliff@2.14.2"
+chrome := env("CHROME", "google-chrome")
+checkout_url := "file://" + replace(justfile_directory(), " ", "%20")
 
 [doc("Show the recipes")]
 default:
@@ -74,7 +76,7 @@ typecheck:
 [group("check")]
 [doc("Check every link in the tracked Markdown files")]
 links:
-    git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --include-fragments
+    git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --include-fragments --remap '^https://raw\.githubusercontent\.com/Danipulok/telegram-reposter/main/(.*)$ {{ checkout_url }}/$1'
 
 [group("check")]
 [doc("Run every check CI runs except the links and the images, which need the network or Docker")]
@@ -97,6 +99,12 @@ bench:
 schema:
     uv run python -m telegram_reposter.schema > schema/config.schema.json.new || { rm schema/config.schema.json.new; exit 1; }
     mv schema/config.schema.json.new schema/config.schema.json
+
+[group("docs")]
+[doc("Render `docs/assets/banner.png` and `docs/assets/logo.png` from `scripts/banner/` with headless Chrome (`CHROME` names another binary); the fonts load from Google Fonts")]
+docs-banner:
+    "{{ chrome }}" --headless=new --disable-gpu --hide-scrollbars --default-background-color=00000000 --window-size=256,256 --virtual-time-budget=8000 --screenshot="{{ justfile_directory() }}/docs/assets/logo.png" "{{ checkout_url }}/scripts/banner/logo.html"
+    "{{ chrome }}" --headless=new --disable-gpu --hide-scrollbars --window-size=1280,640 --virtual-time-budget=8000 --screenshot="{{ justfile_directory() }}/docs/assets/banner.png" "{{ checkout_url }}/scripts/banner/banner.html"
 
 [group("docs")]
 [doc("Build the documentation site into `site/`, failing on a broken page, anchor or menu entry")]

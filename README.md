@@ -1,5 +1,7 @@
 # telegram-reposter
 
+![telegram-reposter: a post from a channel you read goes to your channel, with the "#ad" post skipped, words replaced and your signature added](https://raw.githubusercontent.com/Danipulok/telegram-reposter/main/docs/assets/banner.png)
+
 <!-- --8<-- [start:intro] -->
 Forward new Telegram posts into other chats from your own account.
 
