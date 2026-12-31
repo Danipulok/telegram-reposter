@@ -12,6 +12,7 @@ from tests.builders.rich import (
     build_caption,
     build_every_block_post,
     build_file_post,
+    build_lone_file_post,
     build_photo,
     build_post,
     build_rich_post,
@@ -378,6 +379,99 @@ async def test_a_protected_rich_post_downloads_each_of_its_files(client: MagicMo
     )
 
     assert [item.download_from is not None for item in items] == [False, True, True, False]
+
+
+async def test_the_one_file_of_a_rich_post_with_no_photo_or_video_goes_under_its_words(client: MagicMock) -> None:
+    items = flattened(
+        await build_lone_file_post(client),
+        layout=Rich.ALBUMS,
+        protected=False,
+    )
+
+    assert _dumped(items) == [{"group": 0, "file": "document 25", "text": "Notes\n\nPlan", "entities": []}]
+
+
+def _sound(
+    document_id: int,
+    *,
+    attribute: raw.base.DocumentAttribute,
+) -> raw.types.Document:
+    return raw.types.Document(
+        id=document_id,
+        access_hash=1,
+        file_reference=b"ref",
+        date=0,
+        mime_type="audio/ogg",
+        size=1,
+        dc_id=2,
+        attributes=[attribute],
+    )
+
+
+async def test_an_animation_an_audio_file_and_a_voice_note_each_go_with_their_caption(client: MagicMock) -> None:
+    animation = raw.types.Document(
+        id=51,
+        access_hash=1,
+        file_reference=b"ref",
+        date=0,
+        mime_type="video/mp4",
+        size=1,
+        dc_id=2,
+        attributes=[
+            raw.types.DocumentAttributeAnimated(),
+            raw.types.DocumentAttributeVideo(
+                duration=1,
+                w=1,
+                h=1,
+            ),
+        ],
+    )
+
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockVideo(
+                    video_id=51,
+                    caption=build_caption(raw.types.TextPlain(text="Loop")),
+                ),
+                raw.types.PageBlockAudio(
+                    audio_id=52,
+                    caption=build_caption(raw.types.TextPlain(text="Song")),
+                ),
+                # `kurigram` reads a video block holding a voice file as a voice note.
+                #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/rich_block.py#L286-L318
+                raw.types.PageBlockVideo(
+                    video_id=53,
+                    caption=build_caption(raw.types.TextPlain(text="Voice")),
+                ),
+            ],
+            photos=[],
+            documents=[
+                animation,
+                _sound(52, attribute=raw.types.DocumentAttributeAudio(duration=1)),
+                _sound(
+                    53,
+                    attribute=raw.types.DocumentAttributeAudio(
+                        duration=1,
+                        voice=True,
+                    ),
+                ),
+            ],
+        ),
+    )
+
+    items = flattened(
+        message,
+        layout=Rich.MESSAGES,
+        protected=False,
+    )
+
+    assert _dumped(items) == [
+        {"group": 0, "file": "document 51", "text": "Loop", "entities": []},
+        {"group": 1, "file": "document 52", "text": "Song", "entities": []},
+        {"group": 2, "file": "document 53", "text": "Voice", "entities": []},
+    ]
 
 
 def _page_button(

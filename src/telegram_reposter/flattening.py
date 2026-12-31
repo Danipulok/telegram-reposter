@@ -172,13 +172,17 @@ def _albums(
     *,
     files: _Files,
 ) -> list[_GroupType]:
-    """Every photo and video as albums under the whole text, then every other file."""
+    """Every photo and video as albums under the whole text, then every other file; a lone other file goes under the
+    text itself."""
     text = _paragraphs([_text(block) for block in rich_message.blocks])
     found = [files.find(child, caption=_NOTHING) for block in rich_message.blocks for child in _file_blocks(block)]
 
     album = [file for file in found if file.in_album]
     others = [file for file in found if not file.in_album]
     alone: list[_GroupType] = [[file] for file in others]
+    if not album and len(others) == 1:
+        return [[dataclasses.replace(others[0], caption=text)]]
+
     if not album:
         return [*_text_group([text]), *alone]
 

@@ -14,6 +14,7 @@ __all__ = [
     "build_every_block_post",
     "build_fetched_rich_message",
     "build_file_post",
+    "build_lone_file_post",
     "build_partial_rich_message",
     "build_photo",
     "build_post",
@@ -351,6 +352,26 @@ async def build_rich_post(client: pyrogram.Client) -> types.Message:
         ],
         photos=[build_photo(11), build_photo(12)],
         documents=[],
+    )
+
+    return await build_post(
+        client,
+        source=source,
+    )
+
+
+async def build_lone_file_post(client: pyrogram.Client) -> types.Message:
+    """A post of a paragraph and one document, with no photo or video."""
+    source = raw.types.RichMessage(
+        blocks=[
+            raw.types.PageBlockParagraph(text=raw.types.TextPlain(text="Notes")),
+            raw.types.PageBlockDocument(
+                document_id=25,
+                caption=build_caption(raw.types.TextPlain(text="Plan")),
+            ),
+        ],
+        photos=[],
+        documents=[_document(25)],
     )
 
     return await build_post(

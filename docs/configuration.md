@@ -182,7 +182,7 @@ A rich message is a post built of blocks, such as lists, tables and hidden detai
 | `rich` | What the route sends |
 | --- | --- |
 | `messages` | Its words as messages in their order, each photo, video or file with its caption as its own message, and each gallery as an album. Words between two files are one message. |
-| `albums` | All its words in one caption over its photos and videos, ten to an album, then its other files. |
+| `albums` | All its words in one caption over its photos and videos, ten to an album, then its other files. With no photo or video and only one other file, that file carries the words. |
 | `whole`, the default | The rich message copied whole. When `replace_*` or `template` changes it, it is sent anew as the same blocks: the words replaced inside them, the template's text as a paragraph before and after them. |
 
 In ordinary messages, headings come out bold, quotes and hidden details as quotes, code as code, and checkboxes as ☑ or ☐.
