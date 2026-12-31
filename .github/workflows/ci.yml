@@ -49,6 +49,7 @@ jobs:
       - run: just links
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          LINKS_SKIP_SITE: ${{ github.event_name != 'schedule' }}
 
   typecheck:
     name: Typecheck

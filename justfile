@@ -9,6 +9,9 @@ export UV_NO_SYNC := if env("CI", "") != "" { "true" } else { "false" }
 export UV_LOCKED := if env("CI", "") != "" { "true" } else { "false" }
 
 code_dirs := "src tests benchmarks"
+
+# A new docs page goes live only once the docs workflow deploys it, so the `Links` job skips the site; the job after `Deploy` and the weekly run check it.
+links_exclude := if env("LINKS_SKIP_SITE", "") == "true" { '--exclude="^https://danipulok\.github\.io/telegram-reposter/"' } else { "" }
 git_cliff := "uvx git-cliff@2.14.2"
 
 [doc("Show the recipes")]
@@ -72,9 +75,9 @@ typecheck:
     uv run mypy {{ code_dirs }}
 
 [group("check")]
-[doc("Check every link in the tracked Markdown files")]
+[doc("Check every link in the tracked Markdown files; `LINKS_SKIP_SITE=true` skips the docs site")]
 links:
-    git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --include-fragments
+    git ls-files -z -- '*.md' | xargs -0 lychee --no-progress --include-fragments {{ links_exclude }}
 
 [group("check")]
 [doc("Run every check CI runs except the links and the images, which need the network or Docker")]
