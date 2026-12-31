@@ -1,2 +1,0 @@
-# The documentation site is published only once this change is on `main`, so it answers 404 until then; remove this after the first deploy.
-exclude = ["^https://danipulok\\.github\\.io/telegram-reposter/"]
