@@ -43,6 +43,7 @@ telegram-reposter = "telegram_reposter.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Danipulok/telegram-reposter"
+Documentation = "https://danipulok.github.io/telegram-reposter/"
 Repository = "https://github.com/Danipulok/telegram-reposter"
 Issues = "https://github.com/Danipulok/telegram-reposter/issues"
 
@@ -57,6 +58,7 @@ dev = [
     { include-group = "typecheck" },
     { include-group = "tests" },
     { include-group = "benchmarks" },
+    { include-group = "docs" },
 ]
 lint = [
     "codespell>=2.4.3",
@@ -82,6 +84,9 @@ tests = [
 benchmarks = [
     { include-group = "tests" },
     "pytest-codspeed>=5.1.0",
+]
+docs = [
+    "zensical>=0.1.7",
 ]
 
 [build-system]
@@ -156,3 +161,9 @@ addopts = ["--strict-markers"]
 # A paragraph is one line, so line length means nothing here.
 [tool.pymarkdown]
 plugins.md013.enabled = false
+# The home page opens with front matter that hides the menu.
+extensions.front-matter.enabled = true
+# `<div markdown>` holds the home page's hero and cards.
+plugins.md033.allowed_elements = "!--,div"
+# Tabs and info boxes nest their content by four spaces, which plain Markdown reads as an indented code block.
+plugins.md046.enabled = false

@@ -41,6 +41,11 @@ install-benchmarks:
     uv sync --no-default-groups --group benchmarks
 
 [group("setup")]
+[doc("Install only what the documentation site needs")]
+install-docs:
+    uv sync --only-group docs
+
+[group("setup")]
 [doc("Re-lock dependencies")]
 lock:
     UV_LOCKED=false uv lock
@@ -73,7 +78,7 @@ links:
 
 [group("check")]
 [doc("Run every check CI runs except the links and the images, which need the network or Docker")]
-ci: lint typecheck test
+ci: lint typecheck test docs-build
 
 [group("test")]
 [doc("Run the test suite, for example: `just test -k folders`")]
@@ -92,6 +97,17 @@ bench:
 schema:
     uv run python -m telegram_reposter.schema > schema/config.schema.json.new || { rm schema/config.schema.json.new; exit 1; }
     mv schema/config.schema.json.new schema/config.schema.json
+
+[group("docs")]
+[doc("Build the documentation site into `site/`, failing on a broken page, anchor or menu entry")]
+docs-build:
+    uv run zensical build --clean --strict
+    @if grep -rnoE 'href="[^":]*\.md(#[^"]*)?"' site; then echo 'docs-build: the link above points at a page that was not built; fix its path in the page or in `nav` of `zensical.toml`' >&2; exit 1; fi
+
+[group("docs")]
+[doc("Serve the documentation site at `http://localhost:8000`, rebuilt on every change")]
+docs-serve:
+    uv run zensical serve
 
 # The build context's `.git` is a pointer file in a linked worktree, so the version is passed in.
 [group("docker")]

@@ -1,4 +1,4 @@
-# Download this file into a folder of its own; `README.md` says what goes beside it.
+# Download this file into a folder of its own; https://danipulok.github.io/telegram-reposter/docker/ says what goes beside it.
 services:
   reposter:
     build:
