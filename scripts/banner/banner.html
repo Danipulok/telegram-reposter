@@ -1,0 +1,89 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;800&family=JetBrains+Mono:wght@500&display=block">
+<style>
+  html, body { margin: 0; width: 1280px; height: 640px; overflow: hidden; }
+  body {
+    position: relative; font-family: Inter, sans-serif; color: #ffffff;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(255,255,255,0.10) 1px, transparent 1.5px) 0 0 / 28px 28px,
+      radial-gradient(ellipse 900px 520px at 100% 0, rgba(120,210,255,0.35), rgba(120,210,255,0) 70%),
+      linear-gradient(160deg, #2a9fe4 0%, #1b72c4 55%, #14508f 100%);
+  }
+  .mono { font-family: "JetBrains Mono", monospace; }
+
+  .brand { position: absolute; left: 64px; top: 52px; display: flex; align-items: center; gap: 20px; }
+  .brand img { width: 76px; height: 76px; filter: drop-shadow(0 6px 18px rgba(0,40,90,0.35)); }
+  .brand h1 { margin: 0; font-size: 52px; font-weight: 800; letter-spacing: -1.6px; }
+  .tagline { position: absolute; left: 64px; top: 146px; font-size: 22px; line-height: 32px; color: rgba(255,255,255,0.88); }
+
+  .chat {
+    position: absolute; top: 222px; width: 370px; height: 292px; border-radius: 22px;
+    background: #eef3f8; color: #1b2733; box-shadow: 0 24px 60px rgba(0,30,70,0.35); overflow: hidden;
+  }
+  .chat header { height: 56px; display: flex; align-items: center; gap: 12px; padding: 0 18px; background: #ffffff; border-bottom: 1px solid #dfe6ee; }
+  .avatar { width: 34px; height: 34px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 15px; color: #fff; }
+  .chat header b { font-size: 16px; font-weight: 600; display: block; }
+  .chat header small { font-size: 12.5px; color: #7b8794; }
+  .source { left: 64px; }
+  .target { left: 846px; }
+
+  .post { position: relative; margin: 14px 16px 0; padding: 10px 14px 22px; background: #ffffff; border-radius: 14px; font-size: 15px; line-height: 21px; box-shadow: 0 1px 1px rgba(0,0,0,0.06); }
+  .post time { position: absolute; right: 12px; bottom: 6px; font-size: 11.5px; color: #98a3ae; }
+  .post .tag { color: #1f7ccc; }
+  .post .sig { display: block; margin-top: 4px; color: #1f7ccc; font-size: 14px; }
+  .skipped { opacity: 0.6; padding-right: 110px; }
+  .skipped::after {
+    content: "skipped"; position: absolute; right: 56px; top: 50%; transform: translateY(-50%); padding: 2px 8px; border-radius: 6px;
+    background: #e5484d; color: #fff; font-size: 11.5px; font-weight: 600; letter-spacing: 0.3px;
+  }
+  .new { outline: 2px solid #2a9fe4; }
+
+  .rules { position: absolute; left: 470px; top: 262px; width: 340px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .rule {
+    padding: 8px 16px; border-radius: 999px; background: #175e9f; border: 1px solid rgba(255,255,255,0.28); position: relative; z-index: 1;
+    font-size: 15px; white-space: nowrap;
+  }
+  .rule span { color: rgba(255,255,255,0.65); }
+  .arrow { position: absolute; left: 434px; top: 230px; }
+
+  .chips { position: absolute; left: 64px; top: 546px; display: flex; gap: 10px; }
+  .chip { padding: 7px 14px; border-radius: 10px; background: rgba(255,255,255,0.16); font-size: 15px; font-weight: 500; }
+  .url { position: absolute; right: 64px; top: 596px; font-size: 15px; color: rgba(255,255,255,0.75); }
+</style></head>
+<body>
+  <div class="brand"><img src="../../docs/assets/logo.png" alt=""><h1>telegram-reposter</h1></div>
+  <div class="tagline">Reads the chats you pick and sends every new post on to yours, from your own account.</div>
+
+  <div class="chat source">
+    <header><div class="avatar" style="background: #e98b3a">T</div><div><b>Tech Digest</b><small>channel you read</small></div></header>
+    <div class="post">Rust 1.95 is out: faster builds and new lints.<time>12:32</time></div>
+    <div class="post skipped">Hosting at half price <span class="tag">#ad</span><time>12:33</time></div>
+    <div class="post">Python 3.15 beta 1 is out today.<time>12:41</time></div>
+  </div>
+
+  <svg class="arrow" width="420" height="260" viewBox="0 0 420 260" xmlns="http://www.w3.org/2000/svg">
+    <path d="M 0 40 C 120 40 120 130 210 130 C 300 130 300 70 408 70" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="3" stroke-dasharray="2 9" stroke-linecap="round"/>
+    <path d="M 396 60 L 410 70 L 396 80" fill="none" stroke="rgba(255,255,255,0.8)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+
+  <div class="rules">
+    <div class="rule"><span>skip_tags</span>  #ad</div>
+    <div class="rule"><span>replace_words</span>  is out → ships</div>
+    <div class="rule"><span>template</span>  + your signature</div>
+  </div>
+
+  <div class="chat target">
+    <header><div class="avatar" style="background: #1f7ccc">M</div><div><b>My feed</b><small>your channel</small></div></header>
+    <div class="post">Rust 1.95 ships: faster builds and new lints.<span class="sig">via My feed</span><time>12:32</time></div>
+    <div class="post new">Python 3.15 beta 1 ships today.<span class="sig">via My feed</span><time>12:41</time></div>
+  </div>
+
+  <div class="chips">
+    <div class="chip">Forward or copy</div>
+    <div class="chip">Catches up after a stop</div>
+    <div class="chip">Follows chat folders</div>
+    <div class="chip">SQLite or PostgreSQL</div>
+  </div>
+  <div class="url mono">github.com/Danipulok/telegram-reposter</div>
+</body></html>
