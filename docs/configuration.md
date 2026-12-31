@@ -74,7 +74,7 @@ skip_patterns: ['\bsale\b']
 | Post | What a filter does |
 | --- | --- |
 | An album | Reads the whole post: the captions of every item. |
-| A rich message (a post built of blocks, such as lists, tables and hidden details) | Reads every block, even of a post so long that Telegram sends only its first part; when the whole post cannot be read, only its first part, and the log says `whole.error`. |
+| A rich message (a post built of blocks, such as lists, tables and hidden details) | Reads every block, even of a post so long that Telegram sends only its first part; when the whole post cannot be read, only its first part, and the log says `_fetched.error`. |
 | A post already left out | It stays left out: loosening a filter later does not send it. |
 
 ## Replacements

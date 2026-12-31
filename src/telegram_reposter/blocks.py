@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Rewording",
+    "mention_users",
     "mentioned",
     "reworded",
     "sendable",
@@ -130,11 +131,29 @@ def _sendable(node: _NodeType) -> _NodeType:
 def mentioned(rich_message: raw.types.RichMessage) -> list[int]:
     """The id of each user a node of `rich_message` mentions by name, once each, in reading order."""
     found: list[int] = []
+    for mention in _mentions(rich_message):
+        if mention.user_id not in found:
+            found.append(mention.user_id)
+
+    return found
+
+
+def mention_users(rich_message: raw.types.RichMessage) -> dict[str, int]:
+    """The user each mention by name in `rich_message` names, by its words; words two users share are left out."""
+    users: dict[str, set[int]] = {}
+    for mention in _mentions(rich_message):
+        users.setdefault(_read(mention.text).text, set()).add(mention.user_id)
+
+    return {words: min(ids) for words, ids in users.items() if len(ids) == 1}
+
+
+def _mentions(rich_message: raw.types.RichMessage) -> list[raw.types.TextMentionName]:
+    found: list[raw.types.TextMentionName] = []
     stack: list[_NodeType] = list(reversed(rich_message.blocks))
     while stack:
         node = stack.pop()
-        if isinstance(node, raw.types.TextMentionName) and node.user_id not in found:
-            found.append(node.user_id)
+        if isinstance(node, raw.types.TextMentionName):
+            found.append(node)
 
         stack.extend(reversed(_children(node)))
 

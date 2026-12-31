@@ -9,7 +9,7 @@ from pyrogram import errors, raw, types
 from structlog.testing import capture_logs
 
 from telegram_reposter.rich import formatted, inline, whole
-from tests.builders.rich import build_fetched_rich_message, build_partial_rich_message, build_rich_text
+from tests.builders.rich import build_fetched_rich_message, build_partial_rich_message, build_post, build_rich_text
 from tests.builders.tree import build_tree
 
 
@@ -274,4 +274,119 @@ async def test_a_partial_rich_message_that_cannot_be_read_again_keeps_its_first_
         )
 
     assert message is partial
-    assert [log["event"] for log in logs] == ["whole.error"]
+    assert [log["event"] for log in logs] == ["_fetched.error"]
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        pytest.param([], id="no-message"),
+        pytest.param([raw.types.MessageEmpty(id=9)], id="deleted"),
+        pytest.param(
+            [
+                raw.types.Message(
+                    id=9,
+                    peer_id=raw.types.PeerChannel(channel_id=1001),
+                    date=0,
+                    message="",
+                )
+            ],
+            id="no-rich-message",
+        ),
+    ],
+)
+async def test_a_partial_rich_message_read_again_as_nothing_rich_keeps_its_first_part(
+    client: MagicMock,
+    *,
+    messages: list[raw.base.Message],
+) -> None:
+    client.invoke.return_value = raw.types.messages.Messages(
+        messages=messages,
+        topics=[],
+        chats=[],
+        users=[],
+    )
+
+    partial = build_partial_rich_message(["first"])
+
+    with capture_logs() as logs:
+        message = await whole(
+            client,
+            chat_id=-1001,
+            message=partial,
+        )
+
+    assert message is partial
+    assert [log["event"] for log in logs] == ["_fetched.error"]
+
+
+async def test_a_mention_inside_a_block_names_the_user_the_raw_block_names(client: MagicMock) -> None:
+    def mention(
+        words: str,
+        *,
+        user_id: int,
+    ) -> raw.types.TextMentionName:
+        return raw.types.TextMentionName(
+            text=raw.types.TextPlain(text=words),
+            user_id=user_id,
+        )
+
+    post = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockDetails(
+                    blocks=[
+                        raw.types.PageBlockParagraph(
+                            text=raw.types.TextConcat(
+                                texts=[
+                                    mention("Bob", user_id=43),
+                                    raw.types.TextPlain(text=" and "),
+                                    mention("Ann", user_id=42),
+                                ],
+                            ),
+                        ),
+                    ],
+                    title=mention("Ann", user_id=42),
+                ),
+                raw.types.PageBlockTable(
+                    title=raw.types.TextEmpty(),
+                    rows=[
+                        raw.types.PageTableRow(
+                            cells=[
+                                raw.types.PageTableCell(
+                                    text=raw.types.TextConcat(
+                                        texts=[raw.types.TextConcat(texts=[mention("Eve", user_id=46)])],
+                                    ),
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+                # Two users sharing these words cannot be told apart, so both stay plain words.
+                raw.types.PageBlockParagraph(
+                    text=raw.types.TextConcat(texts=[mention("Max", user_id=44), mention("Max", user_id=45)]),
+                ),
+            ],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    message = await whole(
+        client,
+        chat_id=-1001,
+        message=post,
+    )
+
+    assert message.rich_message is not None
+
+    text = formatted(message.rich_message)
+
+    assert [
+        (text.text[entity.offset : entity.offset + entity.length], entity.user_id)
+        for entity in text.entities
+        if isinstance(entity, raw.types.MessageEntityMentionName)
+    ] == [("Ann", 42), ("Bob", 43), ("Ann", 42), ("Eve", 46)]
+
+    assert post.rich_message is not message.rich_message

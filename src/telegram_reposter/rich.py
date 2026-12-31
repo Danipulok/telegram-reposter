@@ -1,15 +1,19 @@
-"""The words of a rich message's blocks, and the whole message when Telegram sent only its first part."""
+"""The words of a rich message's blocks, and the message read whole, each mention inside it naming its user."""
 
 import copy
-from typing import TYPE_CHECKING, Final, Protocol, cast
+from typing import TYPE_CHECKING, Final, Protocol
 
 import structlog
 from pyrogram import raw, types
+from pyrogram.types.object import Object
 
+from telegram_reposter.blocks import mention_users
 from telegram_reposter.formatted import FormattedText
 from telegram_reposter.sending import REQUEST_ERRORS
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     import pyrogram
 
     from telegram_reposter.types import ChatIdType
@@ -21,6 +25,8 @@ __all__ = [
 ]
 
 _logger = structlog.get_logger(__name__)
+
+type _FieldValueType = Object | list[_FieldValueType] | None
 
 # Every block kind keeps its words in some of these fields, in reading order; naming fields, not kinds, also reads
 #  a kind a later `kurigram` adds.
@@ -75,10 +81,38 @@ async def whole(
     chat_id: ChatIdType,
     message: types.Message,
 ) -> types.Message:
-    """`message` with every block of its rich content, read again when Telegram sent only the first part."""
+    """`message` with every block of its rich content, read again when Telegram sent only the first part, and each
+    mention by name inside the blocks naming its user."""
     rich_message = message.rich_message
-    if rich_message is None or not rich_message.is_partial:
+    if rich_message is None:
         return message
+
+    complete = (
+        await _fetched(
+            client,
+            chat_id=chat_id,
+            message=message,
+        )
+        if rich_message.is_partial
+        else message
+    )
+
+    return await _named(
+        client,
+        message=complete,
+    )
+
+
+async def _fetched(
+    client: pyrogram.Client,
+    *,
+    chat_id: ChatIdType,
+    message: types.Message,
+) -> types.Message:
+    log = _logger.bind(
+        chat_id=chat_id,
+        message_id=message.id,
+    )
 
     try:
         answer = await client.invoke(
@@ -92,27 +126,74 @@ async def whole(
 
     # The first part still holds most of the words, so the filters read those.
     except REQUEST_ERRORS:
-        _logger.exception(
-            "whole.error",
-            chat_id=chat_id,
-            message_id=message.id,
-        )
+        log.exception("_fetched.error")
 
         return message
 
     # Telegram answers with a list holding the message asked for, its rich message whole; it documents no method page,
     #  so this is what a live read of a 120-paragraph post printed: `full: blocks=120 part=False`.
-    [full] = answer.messages  # type: ignore[union-attr]
-    complete = copy.copy(message)
-    complete.raw = cast("raw.types.Message", full)
-    complete.rich_message = await types.RichMessage._parse(  # noqa: SLF001
-        client,
-        complete.raw.rich_message,  # type: ignore[arg-type]
-        {user.id: user for user in answer.users},  # type: ignore[union-attr]
-        {chat.id: chat for chat in answer.chats},  # type: ignore[union-attr]
-    )
+    match answer.messages:  # type: ignore[union-attr]
+        case [raw.types.Message(rich_message=raw.types.RichMessage() as source) as full]:
+            complete = copy.copy(message)
+            complete.raw = full
+            complete.rich_message = await types.RichMessage._parse(  # noqa: SLF001
+                client,
+                source,
+                {user.id: user for user in answer.users},  # type: ignore[union-attr]
+                {chat.id: chat for chat in answer.chats},  # type: ignore[union-attr]
+            )
 
-    return complete
+            return complete
+
+    log.error("_fetched.error")
+
+    return message
+
+
+async def _named(
+    client: pyrogram.Client,
+    *,
+    message: types.Message,
+) -> types.Message:
+    # `kurigram` parses the text of a block without the message's users, so a mention inside one names no user.
+    #  https://github.com/kurigram-org/kurigram/blob/b44c9ba7cf5c44fa666921ea7b365c047ee1b92e/pyrogram/types/messages_and_media/rich_block.py#L127
+    source = getattr(message.raw, "rich_message", None)
+    if not isinstance(source, raw.types.RichMessage):
+        return message
+
+    users = mention_users(source)
+    if not users:
+        return message
+
+    rich_message = await types.RichMessage._parse(client, source, {}, {})  # noqa: SLF001
+    for mention in _mentions(rich_message):
+        user_id = users.get(inline(mention.text).text)
+        if user_id is not None:
+            mention.user = types.User(id=user_id)
+
+    named = copy.copy(message)
+    named.rich_message = rich_message
+    return named
+
+
+def _mentions(node: Object) -> Generator[types.RichTextTextMention]:
+    if isinstance(node, types.RichTextTextMention):
+        yield node
+
+    for value in vars(node).values():
+        yield from _nested_mentions(value)
+
+
+# A table's cells are a list of rows, each row a plain list.
+def _nested_mentions(value: _FieldValueType) -> Generator[types.RichTextTextMention]:
+    if isinstance(value, list):
+        for child in value:
+            yield from _nested_mentions(child)
+
+        return
+
+    if isinstance(value, Object):
+        yield from _mentions(value)
 
 
 def _block(block: types.RichBlock | types.RichMessageButton) -> FormattedText:
