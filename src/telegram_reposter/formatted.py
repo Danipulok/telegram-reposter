@@ -2,6 +2,7 @@
 
 import copy
 import itertools
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, Self
 
@@ -10,12 +11,12 @@ from pyrogram.parser import utils
 from pyrogram.parser.html import Parser
 
 if TYPE_CHECKING:
-    import re
     from collections.abc import Sequence
 
 __all__ = [
     "FormattedText",
     "Replacement",
+    "Span",
     "parsed_html",
 ]
 
@@ -25,7 +26,7 @@ class Replacement(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class _Span:
+class Span:
     """The text an entity covers, from `start` to `end` in characters."""
 
     entity: raw.base.MessageEntity
@@ -47,7 +48,7 @@ class FormattedText:
     """A text and its entities, each placed in characters here, where Telegram counts UTF-16 units."""
 
     text: str
-    spans: tuple[_Span, ...] = ()
+    spans: tuple[Span, ...] = ()
 
     @classmethod
     def from_telegram(
@@ -58,7 +59,7 @@ class FormattedText:
     ) -> Self:
         points = {unit: point for point, unit in enumerate(_units(text))}
         spans = tuple(
-            _Span(
+            Span(
                 entity=entity,
                 start=points[entity.offset],
                 end=points[entity.offset + entity.length],
@@ -72,22 +73,46 @@ class FormattedText:
         )
 
     @classmethod
-    def covered(
+    def joined(
         cls,
-        text: str,
+        parts: Sequence[FormattedText],
         *,
-        entity: raw.base.MessageEntity,
+        separator: str = "",
     ) -> Self:
-        """`text` with `entity` over all of it, whatever its own offset and length say."""
-        span = _Span(
-            entity=entity,
-            start=0,
-            end=len(text),
-        )
+        """`parts` one after another with `separator` between them, each keeping its formatting."""
+        spans: list[Span] = []
+        start: int = 0
+        for index, part in enumerate(parts):
+            if index:
+                start += len(separator)
+
+            spans.extend(
+                Span(
+                    entity=span.entity,
+                    start=span.start + start,
+                    end=span.end + start,
+                )
+                for span in part.spans
+            )
+
+            start += len(part.text)
 
         return cls(
-            text=text,
-            spans=(span,),
+            text=separator.join(part.text for part in parts),
+            spans=tuple(spans),
+        )
+
+    def covering(self, entity: raw.base.MessageEntity) -> Self:
+        """This text with `entity` over all of it, whatever its own offset and length say."""
+        span = Span(
+            entity=entity,
+            start=0,
+            end=len(self.text),
+        )
+
+        return type(self)(
+            text=self.text,
+            spans=(*self.spans, span),
         )
 
     @property
@@ -119,7 +144,7 @@ class FormattedText:
         """
         pieces: list[str] = []
         edits: list[_Edit] = []
-        inserted: list[_Span] = []
+        inserted: list[Span] = []
         end: int = 0
         shift: int = 0
 
@@ -127,7 +152,7 @@ class FormattedText:
             value = replacement(match)
             start: int = match.start() + shift
             inserted.extend(
-                _Span(
+                Span(
                     entity=span.entity,
                     start=start + span.start,
                     end=start + span.end,
@@ -150,7 +175,7 @@ class FormattedText:
 
         # An entity an earlier replacement emptied is dropped, so a match around its place cannot widen it again.
         moved = [
-            _Span(
+            Span(
                 entity=span.entity,
                 start=_moved(
                     span.start,
@@ -178,6 +203,28 @@ class FormattedText:
             start=0,
             end=len(self.text),
         )
+
+    def parted(self, separator: str) -> tuple[Self, ...]:
+        """The pieces around each `separator`, each stripped, each keeping the formatting over it."""
+        pieces: list[Self] = []
+        start: int = 0
+        for match in re.finditer(re.escape(separator), self.text):
+            piece = self._sliced(
+                start=start,
+                end=match.start(),
+            )
+
+            pieces.append(piece)
+            start = match.end()
+
+        piece = self._sliced(
+            start=start,
+            end=len(self.text),
+        )
+
+        pieces.append(piece)
+
+        return tuple(pieces)
 
     def split(self, limit: int) -> tuple[Self, ...]:
         """Pieces of at most `limit` characters, each stripped, each keeping the formatting over it; one for no text.
@@ -225,7 +272,7 @@ class FormattedText:
         text = piece.strip()
         lead: int = start + len(piece) - len(piece.lstrip())
         spans = tuple(
-            _Span(
+            Span(
                 entity=span.entity,
                 start=min(max(span.start - lead, 0), len(text)),
                 end=min(max(span.end - lead, 0), len(text)),

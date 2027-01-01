@@ -1,3 +1,4 @@
+import dataclasses
 import random
 from typing import Final
 from unittest.mock import MagicMock
@@ -7,11 +8,18 @@ from inline_snapshot import snapshot
 from pyrogram import enums, raw, types
 from pyrogram.types.messages_and_media.message import Str
 
-from telegram_reposter.config import Mode, Route, Sources
+from telegram_reposter.config import Mode, Rich, Route, Sources
 from telegram_reposter.deliveries import Deliveries, Status
 from telegram_reposter.explaining import explain
 from telegram_reposter.sources import ResolvedRoute
 from telegram_reposter.types import ChatIdType
+from tests.builders.rich import (
+    build_caption,
+    build_fetched_rich_message,
+    build_partial_rich_message,
+    build_post,
+    build_rich_post,
+)
 
 _SOURCE_ID: Final[int] = -1001
 
@@ -360,27 +368,17 @@ async def test_a_post_run_cannot_send_says_why(
     )
 
 
-async def test_a_rich_post_a_route_changes_is_sent_as_its_plain_text(
+async def test_a_rich_post_a_route_changes_is_sent_anew_as_its_blocks(
     client: MagicMock,
     deliveries: Deliveries,
 ) -> None:
-    post = _post("Big sale")
-    assert post.raw is not None
-
-    # A rich message, a post built of blocks such as headings and lists.
-    post.raw.rich_message = raw.types.RichMessage(
-        blocks=[],
-        photos=[],
-        documents=[],
-    )
-
-    client.get_messages.return_value = post
+    client.get_messages.return_value = await build_rich_post(client)
 
     route = _route(
         "news",
         targets=(-2001,),
         mode=Mode.COPY,
-        replace_words={"sale": "deal"},
+        replace_words={"Source": "Mirror"},
     )
 
     text = await _explain(
@@ -390,10 +388,166 @@ async def test_a_rich_post_a_route_changes_is_sent_as_its_plain_text(
     )
 
     assert text == snapshot("""\
-to -2001, route 'news': sends it anew as plain text, without its rich content:
-    Big deal
+to -2001, route 'news': sends it anew as a rich message:
+    About the art
+    Mirror
+    Join
+    Shed skin
+    Molting time
+    Art by Ann
   delivery: not handled yet\
 """)
+
+
+async def test_a_rich_post_a_route_leaves_with_no_words_cannot_be_sent(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    client.get_messages.return_value = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[raw.types.PageBlockFooter(text=raw.types.TextPlain(text="ad"))],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    route = _route(
+        "news",
+        targets=(-2001,),
+        mode=Mode.COPY,
+        replace_words={"ad": ""},
+    )
+
+    text = await _explain(
+        client,
+        routes=[route],
+        deliveries=deliveries,
+    )
+
+    assert text == snapshot("""\
+to -2001, route 'news': cannot send it: the route leaves no text to send
+  delivery: not handled yet\
+""")
+
+
+async def test_a_protected_rich_post_with_nothing_to_send_anew_says_it_cannot_be_sent(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    post = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockMap(
+                    geo=raw.types.GeoPoint(
+                        long=30.5,
+                        lat=50.4,
+                        access_hash=9,
+                    ),
+                    zoom=15,
+                    w=400,
+                    h=300,
+                    caption=build_caption(raw.types.TextEmpty()),
+                ),
+            ],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    post.has_protected_content = True
+    client.get_messages.return_value = post
+
+    copied = _route(
+        "news",
+        targets=(-2001,),
+        mode=Mode.COPY,
+    )
+
+    route = dataclasses.replace(
+        copied,
+        route=copied.route.model_copy(update={"rich": Rich.MESSAGES}),
+    )
+
+    text = await _explain(
+        client,
+        routes=[route],
+        deliveries=deliveries,
+    )
+
+    assert text == (
+        "to -2001, route 'news': cannot send it: its chat restricts forwarding, "
+        "and its media cannot be sent as a new message\n"
+        "  delivery: not handled yet"
+    )
+
+
+async def test_a_rich_post_a_route_sends_as_ordinary_messages_is_explained_so(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    client.get_messages.return_value = await build_rich_post(client)
+
+    copied = _route(
+        "news",
+        targets=(-2001,),
+        mode=Mode.COPY,
+        replace_words={"Source": "Mirror"},
+    )
+
+    route = dataclasses.replace(
+        copied,
+        route=copied.route.model_copy(update={"rich": Rich.MESSAGES}),
+    )
+
+    text = await _explain(
+        client,
+        routes=[route],
+        deliveries=deliveries,
+    )
+
+    assert text == snapshot("""\
+to -2001, route 'news': sends it anew:
+    item 1:
+        About the art
+        • Mirror
+        • Join
+    item 2:
+        Shed skin
+        Molting time
+    item 3:
+        (no text)
+    item 4:
+        Art by Ann
+  delivery: not handled yet\
+""")
+
+
+async def test_a_rich_post_sent_in_part_is_explained_by_its_whole_text(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    client.get_messages.return_value = build_partial_rich_message(
+        ["Half price"],
+        chat_id=_SOURCE_ID,
+    )
+
+    client.invoke.return_value = build_fetched_rich_message(["Half price", "today #ad"])
+
+    text = await _explain(
+        client,
+        routes=[
+            _route(
+                "news",
+                targets=(-2001,),
+                skip_tags=frozenset({"ad"}),
+            )
+        ],
+        deliveries=deliveries,
+    )
+
+    assert "skip_tags #ad" in text
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,8 @@ from pyrogram import raw
 
 from telegram_reposter.config import Mode
 from telegram_reposter.reposting import album, chosen, fed_targets, is_post, start_after, verdicts
-from telegram_reposter.rewriting import is_protected, is_sendable, rewritten
+from telegram_reposter.rewriting import is_flattened, is_protected, is_sendable, rewritten
+from telegram_reposter.rich import whole
 
 if TYPE_CHECKING:
     import random
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 
     from telegram_reposter.deliveries import Deliveries
     from telegram_reposter.reposting import Verdict
+    from telegram_reposter.sending import Item
     from telegram_reposter.sources import ResolvedRoute
     from telegram_reposter.types import ChatIdType
 
@@ -45,7 +47,14 @@ async def explain(
     if not targets:
         return f"{link}: no route reads chat {chat_id}"
 
-    messages: list[types.Message] = [message]
+    messages: list[types.Message] = [
+        await whole(
+            client,
+            chat_id=chat_id,
+            message=message,
+        )
+    ]
+
     if message.media_group_id is not None:
         messages = await album(
             client,
@@ -122,17 +131,22 @@ def _action(
     if not items and not protected:
         return "forwards it" if verdict.resolved.route.mode is Mode.FORWARD else "copies it as it is"
 
-    # Telegram refuses a new message with no text and no media.
-    #  https://core.telegram.org/method/messages.sendMessage
-    if len(items) == 1 and _is_text(items[0].media) and not items[0].text.text.strip():
+    if _leaves_no_text(items):
         return "cannot send it: the route leaves no text to send"
 
-    # A `Sender` sends a rich message's plain text as a new message, without its blocks.
-    if not is_sendable(messages) and len(items) == 1 and _is_text(items[0].media):
-        return f"sends it anew as plain text, without its rich content:\n{_block(items[0].text.text, indent=4)}"
+    if items and items[0].rich is not None:
+        return f"sends it anew as a rich message:\n{_block(items[0].text.text, indent=4)}"
+
+    sendable: bool = bool(items) and (
+        is_sendable(messages)
+        or is_flattened(
+            verdict.resolved.route,
+            messages=messages,
+        )
+    )
 
     # `rewritten` gives nothing for a protected post it cannot send anew, which then goes the forwarding way and fails.
-    if not is_sendable(messages):
+    if not sendable:
         reason = "its chat restricts forwarding" if protected else "the route changes it"
         return f"cannot send it: {reason}, and its media cannot be sent as a new message"
 
@@ -160,6 +174,15 @@ def _block(
     )
 
     return margin + shown.replace("\n", f"\n{margin}")
+
+
+def _leaves_no_text(items: Sequence[Item]) -> bool:
+    if items and items[0].rich is not None:
+        return not items[0].rich.blocks
+
+    # Telegram refuses a new message with no text and no media.
+    #  https://core.telegram.org/method/messages.sendMessage
+    return len(items) == 1 and _is_text(items[0].media) and not items[0].text.text.strip()
 
 
 def _is_text(media: raw.base.MessageMedia | None) -> bool:

@@ -65,6 +65,7 @@ routes:
                     "replace_words": {},
                     "replace_patterns": {},
                     "template": None,
+                    "rich": "whole",
                 },
                 {
                     "name": "art",
@@ -79,6 +80,7 @@ routes:
                     "replace_words": {},
                     "replace_patterns": {},
                     "template": None,
+                    "rich": "whole",
                 },
             ],
             "postgres": None,
@@ -110,23 +112,35 @@ routes:
         pytest.param(
             "session: main\nroutes:\n"
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], replace_words: {'@src': '@mine'}}\n",
-            "routes.1: Value error, replace_words, replace_patterns and template need `mode: copy`,"
-            " since a forward keeps the text as it is",
+            "routes.1: Value error, replace_words, replace_patterns, template and rich need `mode: copy`,"
+            " since a forward keeps the post as it is",
             id="replacing-on-a-forwarding-route",
         ),
         pytest.param(
             "session: main\nroutes:\n"
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], replace_patterns: {'a': 'b'}}\n",
-            "routes.1: Value error, replace_words, replace_patterns and template need `mode: copy`,"
-            " since a forward keeps the text as it is",
+            "routes.1: Value error, replace_words, replace_patterns, template and rich need `mode: copy`,"
+            " since a forward keeps the post as it is",
             id="replacing-patterns-on-a-forwarding-route",
         ),
         pytest.param(
             "session: main\nroutes:\n"
             "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], template: {text: '{text}'}}\n",
-            "routes.1: Value error, replace_words, replace_patterns and template need `mode: copy`,"
-            " since a forward keeps the text as it is",
+            "routes.1: Value error, replace_words, replace_patterns, template and rich need `mode: copy`,"
+            " since a forward keeps the post as it is",
             id="template-on-a-forwarding-route",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n  - {name: news, sources: {chats: [-1001]}, targets: [-1002], rich: messages}\n",
+            "routes.1: Value error, replace_words, replace_patterns, template and rich need `mode: copy`,"
+            " since a forward keeps the post as it is",
+            id="rich-on-a-forwarding-route",
+        ),
+        pytest.param(
+            "session: main\nroutes:\n"
+            "  - {name: news, sources: {chats: [-1001]}, targets: [-1002], mode: copy, rich: blocks}\n",
+            "routes.1.rich: Input should be 'whole', 'messages' or 'albums'",
+            id="unknown-rich-layout",
         ),
         pytest.param(
             "session: main\nroutes:\n"
@@ -260,6 +274,7 @@ def test_the_example_config_loads() -> None:
         "replace_words": {"@art_source": "@my_art"},
         "replace_patterns": {re.compile(r"(?m)^Source: .*\n?"): ""},
         "template": None,
+        "rich": "whole",
     }
 
     assert config.model_dump() == {
@@ -279,6 +294,7 @@ def test_the_example_config_loads() -> None:
                 "replace_words": {},
                 "replace_patterns": {},
                 "template": None,
+                "rich": "whole",
             },
             {
                 **rewritten,
@@ -450,6 +466,7 @@ routes:
                 "origin": _html("\n\n↓ from {chat}"),
                 "author": _html("<b>{name}</b>\n"),
             },
+            "rich": "whole",
         },
     )
 
@@ -492,8 +509,29 @@ routes:
                 "replace_words": {},
                 "replace_patterns": {},
                 "template": None,
+                "rich": "whole",
             }
         ]
+    )
+
+
+def test_a_route_keeps_rich_messages_whole_under_defaults_that_flatten_them(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        text="""
+session: main
+defaults: {mode: copy, rich: albums}
+routes:
+  - {name: flat, sources: {chats: [-1001]}, targets: [-1002]}
+  - {name: whole, sources: {chats: [-1001]}, targets: [-1002], rich: whole}
+  - {name: forwarded, sources: {chats: [-1001]}, targets: [-1002], mode: forward, rich: whole}
+""",
+    )
+
+    config = load_config(path)
+
+    assert {route.name: (route.mode, route.rich) for route in config.routes} == snapshot(
+        {"flat": ("copy", "albums"), "whole": ("copy", "whole"), "forwarded": ("forward", "whole")}
     )
 
 
@@ -553,6 +591,7 @@ routes:
                 "replace_words": {},
                 "replace_patterns": {},
                 "template": None,
+                "rich": "whole",
             },
             {
                 "name": "hub-games",
@@ -567,6 +606,7 @@ routes:
                 "replace_words": {},
                 "replace_patterns": {},
                 "template": None,
+                "rich": "whole",
             },
         ]
     )
@@ -621,8 +661,8 @@ routes:
         pytest.param(
             "session: main\npresets: {p: {template: {text: '{text}'}}}\nroutes:\n"
             "  - {name: news, use: [p], sources: {chats: [-1001]}, targets: [-1002]}\n",
-            "routes.1 (news): Value error, replace_words, replace_patterns and template need `mode: copy`,"
-            " since a forward keeps the text as it is (merged from preset p, the route)",
+            "routes.1 (news): Value error, replace_words, replace_patterns, template and rich need `mode: copy`,"
+            " since a forward keeps the post as it is (merged from preset p, the route)",
             id="whole-route-error-names-every-layer",
         ),
         pytest.param(

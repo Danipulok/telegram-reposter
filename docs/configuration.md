@@ -20,7 +20,7 @@ routes:
 | --- | --- | --- |
 | `session` | A name of letters, digits, `_` or `-`. The login is kept in `<session>.session` beside the config. | |
 | `postgres` | A PostgreSQL server to keep the deliveries on, as [PostgreSQL](postgres.md) says. | A file beside the config |
-| `routes` | The list of routes. Each has a `name`, `sources` and `targets`, and may have a `mode`, `initial_posts`, the filters, the replacements and the template below. | |
+| `routes` | The list of routes. Each has a `name`, `sources` and `targets`, and may have a `mode`, `initial_posts`, the filters, the replacements, the template and `rich` below. | |
 | `name` | Your label for the route, shown in the logs. | |
 | `sources.chats` | Ids of the chats to read: channels, groups, private chats. | |
 | `sources.folders` | Names of your chat folders, written exactly as Telegram shows them, capital letters included. Every chat added to them one by one is read, except one you have left. | |
@@ -43,7 +43,7 @@ A chat with "Restrict saving content" on cannot be forwarded from.
 | Case | What happens |
 | --- | --- |
 | A channel or group with the setting on | Its posts are always sent as copies. Each photo, video or file is downloaded into a temporary folder and uploaded again. The folder is removed right after. |
-| A post of such a chat with other media, such as a poll, a location or a paid photo | It is not sent and logs `Sender._attempt.error`. |
+| A post of such a chat with other media, such as a poll, a location or a paid photo, or a rich message on a route with `rich: whole` | It is not sent and logs `Sender._attempt.error`. `rich: messages` or `rich: albums` sends a rich message as ordinary messages. |
 | A private chat with the setting on | Telegram does not mark its posts, so the reposter forwards them as usual. Telegram refuses each forward, logged as `Sender._attempt.error`. |
 
 ### How `initial_posts` counts
@@ -63,7 +63,7 @@ skip_patterns: ['\bsale\b']
 | --- | --- |
 | `skip_tags` | It has one of these hashtags, in any case: `[ad]` leaves out `#ad` and `#AD`, but not `#adventure`. |
 | `skip_patterns` | One of these [Python regular expressions](https://docs.python.org/3/library/re.html#regular-expression-syntax) finds its text or caption. |
-| `skip_link_patterns` | One of these regular expressions finds the address of one of its links, the ones shown as text included. The links of the buttons under a post are not searched. |
+| `skip_link_patterns` | One of these regular expressions finds the address of one of its links, the ones shown as text included. The links of the buttons under a post are not searched; those of the buttons inside a rich message are. |
 | `only_patterns` | None of these regular expressions finds its text or caption: the route sends only a post one of them finds. An empty list leaves nothing out. |
 
 !!! tip "Quotes in YAML"
@@ -74,7 +74,7 @@ skip_patterns: ['\bsale\b']
 | Post | What a filter does |
 | --- | --- |
 | An album | Reads the whole post: the captions of every item. |
-| A rich message (a post built of blocks, such as headings and lists) | Reads its text as empty: `skip_*` sends it and a non-empty `only_patterns` leaves it out, unless a pattern finds empty text, such as `^`. |
+| A rich message (a post built of blocks, such as lists, tables and hidden details) | Reads every block, even of a post so long that Telegram sends only its first part; when the whole post cannot be read, only its first part, and the log says `_fetched.error`. |
 | A post already left out | It stays left out: loosening a filter later does not send it. |
 
 ## Replacements
@@ -154,13 +154,14 @@ template:
 
 - It is added after the replacements.
 - On the first item of an album that has a caption, or on the first item when none has.
+- With `rich: messages` or `rich: albums`, on the first message that has words, so files and words after it come below the template. When a replacement leaves no words, on the first file.
 - Spaces and line breaks at the start and the end of what it makes are dropped, as Telegram drops them.
 - A link the template puts before `{text}` comes first in the text, so when the post has a link preview, Telegram builds it from that link rather than from the post's own link. A post with no preview gets none.
 
 | Case | What happens |
 | --- | --- |
 | The template adds nothing to the post | The post is copied as it is. |
-| A post the template cannot be sent with: a poll, a location, a contact, a rich message, any media but a photo, a video, a file (voice messages, music and GIFs included) or a link preview | The post is copied without the template, unless a replacement changes it: then it goes as [What the post becomes](#what-the-post-becomes) says. |
+| A post the template cannot be sent with: a poll, a location, a contact, any media but a photo, a video, a file (voice messages, music and GIFs included) or a link preview | The post is copied without the template, unless a replacement changes it: then it goes as [What the post becomes](#what-the-post-becomes) says. |
 
 ??? note "Templates that make it refuse to start"
     - A `{name}` it does not know.
@@ -168,6 +169,41 @@ template:
     - An unclosed tag.
     - `{signature}` without `signatures`.
     - A `tg://user` link, since it names a user your account may never have met. `{origin}` mentions a user through the post itself.
+
+## Rich messages
+
+```yaml
+mode: copy
+rich: albums
+```
+
+A rich message is a post built of blocks, such as lists, tables and hidden details. `rich: messages` or `rich: albums` sends it as ordinary messages instead.
+
+| `rich` | What the route sends |
+| --- | --- |
+| `messages` | Its words as messages in their order, each photo, video or file with its caption as its own message, and each gallery as an album. Words between two files are one message. |
+| `albums` | All its words in one caption over its photos and videos, ten to an album, then its other files. With no photo or video and only one other file, that file carries the words. |
+| `whole`, the default | The rich message copied whole. When `replace_*` or `template` changes it, it is sent anew as the same blocks: the words replaced inside them, the template's text as a paragraph before and after them. |
+
+In ordinary messages, headings come out bold, quotes and hidden details as quotes, code as code, and checkboxes as ☑ or ☐.
+
+??? note "What a rich message sent as ordinary messages loses"
+    A map keeps only its caption. A post with no words and no files, such as a lone map with no caption, is copied as it is. A button keeps its words, with its link on them.
+
+    Marked, subscript and superscript text comes out plain, since ordinary messages have no such styles. A date comes out as its plain words too. An email or phone link whose words are not the address keeps only its words.
+
+    With `messages`, a photo, video or file inside a list, quote or hidden details follows that block's words with no caption: its caption stays among the words. Photos and videos in a row there go as one album.
+
+!!! info "`messages` and `albums` need `mode: copy` too"
+
+??? note "What a rich message sent anew as blocks loses"
+    A hashtag, cashtag, bot command, mention by username, or a link, email, phone, card number or TON wallet address Telegram found in the text goes as its plain text. Telegram refuses those in a rich message it is sent.
+
+    Each replacement runs on every block on its own, so `^`, `$` and a pattern such as `(?s)Subscribe.*` stop at the end of that block.
+
+    A block or button whose every word a replacement removes, such as a footer, is left out, and so is a list, list item, hidden details or quote left with no blocks inside. Telegram refuses an empty one. A table stays even when every cell is emptied, and an emptied cell keeps its place, so the cells after it keep their columns.
+
+    The template's text keeps its bold, italic, underline, strikethrough, spoiler, code, links, mentions and custom emoji. Any other formatting, such as a quote, goes as plain text. Formatting around `{text}`, such as a quote over the whole post, does not reach the blocks.
 
 ## Shared settings
 

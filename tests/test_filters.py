@@ -1,12 +1,14 @@
 from collections.abc import Sequence
 from typing import Final
+from unittest.mock import MagicMock
 
 import pytest
-from pyrogram import enums, types
+from pyrogram import enums, raw, types
 from pyrogram.types.messages_and_media.message import Str
 
 from telegram_reposter.config import Route
 from telegram_reposter.filters import refusal
+from tests.builders.rich import build_post, build_rich_text
 
 # An emoji is two UTF-16 units, so an entity after it starts one past its index in a Python `str`.
 _PROMO_LINK: Final[str] = "🔥 see https://shop.example/a?utm_campaign=promo now"
@@ -64,10 +66,72 @@ def _entity(
     )
 
 
+def _rich_post(blocks: list[types.RichBlock]) -> types.Message:
+    return types.Message(
+        id=7,
+        rich_message=types.RichMessage(blocks=blocks),
+    )
+
+
+def _listed(texts: list[str | list[str | types.RichText]]) -> types.RichBlockList:
+    return types.RichBlockList(
+        items=[
+            types.RichBlockListItem(
+                label="•",
+                blocks=[types.RichBlockParagraph(text=build_rich_text(text))],
+            )
+            for text in texts
+        ]
+    )
+
+
 @pytest.mark.parametrize(
     ("route", "messages", "rule"),
     [
         pytest.param(_route(), [_post("#ad buy now")], None, id="no-filters"),
+        pytest.param(
+            _route(skip_patterns=["giveaway"]),
+            [
+                _rich_post(
+                    [types.RichBlockParagraph(text=build_rich_text("Art")), _listed(["Source", "Join the giveaway"])]
+                )
+            ],
+            "skip_patterns giveaway",
+            id="pattern-in-a-rich-list-item",
+        ),
+        pytest.param(
+            _route(skip_link_patterns=["shop"]),
+            [
+                _rich_post(
+                    [
+                        types.RichBlockDetails(
+                            summary=build_rich_text("About"),
+                            blocks=[
+                                _listed(
+                                    [
+                                        [
+                                            "Source: ",
+                                            types.RichTextUrl(
+                                                text=build_rich_text("link"),
+                                                url="https://shop.example/a",
+                                            ),
+                                        ]
+                                    ]
+                                )
+                            ],
+                        )
+                    ]
+                )
+            ],
+            "skip_link_patterns shop",
+            id="link-in-rich-details",
+        ),
+        pytest.param(
+            _route(only_patterns=["release"]),
+            [_rich_post([types.RichBlockParagraph(text=build_rich_text("New release"))])],
+            None,
+            id="only-matched-in-rich-paragraph",
+        ),
         pytest.param(_route(skip_tags=["ad"]), [_post("Buy now #Ad")], "skip_tags #ad", id="tag-in-any-case"),
         pytest.param(_route(skip_tags=["#AD"]), [_post("#ad")], "skip_tags #ad", id="tag-listed-with-hash"),
         pytest.param(_route(skip_tags=["ad"]), [_post("#adventure")], None, id="longer-tag"),
@@ -174,3 +238,22 @@ def test_a_route_leaves_out_a_post_by_its_first_matching_rule(
     rule: str | None,
 ) -> None:
     assert refusal(route, messages=messages) == rule
+
+
+async def test_a_bare_link_with_styled_words_in_a_rich_post_is_read_by_its_address(client: MagicMock) -> None:
+    message = await build_post(
+        client,
+        source=raw.types.RichMessage(
+            blocks=[
+                raw.types.PageBlockParagraph(
+                    text=raw.types.TextAutoUrl(
+                        text=raw.types.TextBold(text=raw.types.TextPlain(text="https://shop.example/a"))
+                    ),
+                ),
+            ],
+            photos=[],
+            documents=[],
+        ),
+    )
+
+    assert refusal(_route(skip_link_patterns=["shop"]), messages=[message]) == "skip_link_patterns shop"

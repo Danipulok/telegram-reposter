@@ -18,14 +18,15 @@ from pyrogram.errors import (
     FloodWait,
     SlowmodeWait,
 )
+from pyrogram.raw.core import List
 from structlog.testing import capture_logs
 
 from telegram_reposter.config import Mode, Route, Sources
 from telegram_reposter.deliveries import Deliveries, Status, StoreError
 from telegram_reposter.formatted import FormattedText
-from telegram_reposter.rewriting import Item
-from telegram_reposter.sending import Limits, Post, Sender, read_limits
+from telegram_reposter.sending import Item, Limits, Post, Sender, read_limits
 from telegram_reposter.types import ChatIdType
+from tests.builders.tree import build_tree
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -687,16 +688,18 @@ async def test_a_text_sent_anew_is_one_message_with_its_entities(
         items=(_item(media),),
     )
 
-    assert query == raw.functions.messages.SendMessage(
-        peer=raw.types.InputPeerChannel(
-            channel_id=-2001,
-            access_hash=0,
-        ),
-        message="Mirror",
-        random_id=0,
-        no_webpage=no_webpage,
-        invert_media=True,
-        entities=[_BOLD],
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMessage(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            message="Mirror",
+            random_id=0,
+            no_webpage=no_webpage,
+            invert_media=True,
+            entities=[_BOLD],
+        )
     )
 
 
@@ -876,16 +879,18 @@ async def test_media_sent_anew_keeps_its_spoiler_timer_and_video(
         items=(_item(media),),
     )
 
-    assert query == raw.functions.messages.SendMedia(
-        peer=raw.types.InputPeerChannel(
-            channel_id=-2001,
-            access_hash=0,
-        ),
-        media=sent,
-        message="Mirror",
-        random_id=0,
-        invert_media=True,
-        entities=[_BOLD],
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMedia(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            media=sent,
+            message="Mirror",
+            random_id=0,
+            invert_media=True,
+            entities=[_BOLD],
+        )
     )
 
 
@@ -907,36 +912,38 @@ async def test_an_album_sent_anew_is_one_request_with_every_item(
         items=items,
     )
 
-    assert query == raw.functions.messages.SendMultiMedia(
-        peer=raw.types.InputPeerChannel(
-            channel_id=-2001,
-            access_hash=0,
-        ),
-        multi_media=[
-            raw.types.InputSingleMedia(
-                media=raw.types.InputMediaPhoto(
-                    id=_INPUT_PHOTO,
-                    spoiler=None,
-                ),
-                random_id=0,
-                message="Mirror",
-                entities=[_BOLD],
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMultiMedia(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
             ),
-            raw.types.InputSingleMedia(
-                media=raw.types.InputMediaDocument(
-                    id=raw.types.InputDocument(
-                        id=21,
-                        access_hash=22,
-                        file_reference=b"video",
+            multi_media=[
+                raw.types.InputSingleMedia(
+                    media=raw.types.InputMediaPhoto(
+                        id=_INPUT_PHOTO,
+                        spoiler=None,
                     ),
-                    spoiler=None,
+                    random_id=0,
+                    message="Mirror",
+                    entities=[_BOLD],
                 ),
-                random_id=1,
-                message="",
-                entities=[],
-            ),
-        ],
-        invert_media=True,
+                raw.types.InputSingleMedia(
+                    media=raw.types.InputMediaDocument(
+                        id=raw.types.InputDocument(
+                            id=21,
+                            access_hash=22,
+                            file_reference=b"video",
+                        ),
+                        spoiler=None,
+                    ),
+                    random_id=1,
+                    message="",
+                    entities=[],
+                ),
+            ],
+            invert_media=True,
+        )
     )
 
 
@@ -1897,6 +1904,31 @@ async def test_a_protected_file_whose_reference_expired_after_its_message_was_de
     assert _statuses(store_file) == {-2001: {7: "failed"}}
 
 
+async def test_a_rich_message_file_whose_reference_expired_fails_without_reading_the_message_again(
+    client: MagicMock,
+    deliveries: Deliveries,
+    store_file: Path,
+) -> None:
+    telegram = _Telegram(client, errors=[])
+    _expire_first_download(client, telegram=telegram)
+
+    # A rich message's file is downloaded by its file id, which `kurigram` gives for each file block.
+    [item] = _protected_album()[:1]
+    rich_item = dataclasses.replace(
+        item,
+        download_from="AgACAgIAAxkBAAEB",
+    )
+
+    await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(rich_item,),
+    )
+
+    client.get_messages.assert_not_awaited()
+    assert _statuses(store_file) == {-2001: {7: "failed"}}
+
+
 @pytest.mark.parametrize(
     ("position", "swapped"),
     [
@@ -2098,9 +2130,11 @@ async def test_a_protected_document_is_uploaded_again_as_the_same_kind(
     )
 
     query = client.invoke.await_args_list[0].args[0]
-    assert query == raw.functions.messages.UploadMedia(
-        peer=_TARGET,
-        media=upload,
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.UploadMedia(
+            peer=_TARGET,
+            media=upload,
+        )
     )
 
 
@@ -2190,3 +2224,198 @@ async def test_a_protected_file_on_its_way_to_one_target_holds_no_other_target(
 
     # Both targets share the post, so the file one uploads must not leak into the other's.
     assert post.anew == _protected_album()[:1]
+
+
+async def test_a_rich_message_sent_as_ordinary_messages_is_one_request_per_group_each_naming_its_one_source(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    mention = raw.types.MessageEntityMentionName(
+        offset=0,
+        length=6,
+        user_id=5,
+    )
+
+    photo = raw.types.MessageMediaPhoto(photo=_PHOTO)
+    items = (
+        _item(None),
+        dataclasses.replace(_item(photo), group=1),
+        dataclasses.replace(_item(photo, text=""), group=1),
+        Item(
+            media=None,
+            text=FormattedText.from_telegram("Mirror", entities=[mention]),
+            invert_media=False,
+            group=2,
+        ),
+    )
+
+    async with Sender.open(
+        client,
+        deliveries=deliveries,
+        limits=_LIMITS,
+    ) as sender:
+        sender.put(
+            Post(
+                chat_id=_SOURCE_ID,
+                message_ids=(7,),
+                target=-2001,
+                route=_COPY,
+                anew=items,
+            )
+        )
+
+    queries = [sent_call.args[0] for sent_call in client.invoke.await_args_list]
+
+    assert [type(query).__name__ for query in queries] == ["SendMessage", "SendMultiMedia", "SendMessage"]
+    assert queries[2].entities == [_mention(7)]
+
+
+async def test_a_rich_message_sent_anew_names_its_photos_files_and_mentioned_users(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    mention = raw.types.TextMentionName(
+        text=raw.types.TextPlain(text="Ann"),
+        user_id=5,
+    )
+
+    blocks: list[raw.base.PageBlock] = [
+        raw.types.PageBlockParagraph(
+            text=raw.types.TextConcat(texts=[mention, raw.types.TextPlain(text=" and "), mention]),
+        ),
+    ]
+
+    rich = raw.types.RichMessage(
+        blocks=blocks,
+        photos=[_PHOTO, raw.types.PhotoEmpty(id=1)],
+        documents=[_VIDEO, raw.types.DocumentEmpty(id=2)],
+        rtl=True,
+    )
+
+    [query] = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(
+            Item(
+                media=None,
+                text=FormattedText(text="Ann and Ann"),
+                invert_media=False,
+                rich=rich,
+            ),
+        ),
+    )
+
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMessage(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            message="",
+            random_id=0,
+            rich_message=raw.types.InputRichMessage(
+                blocks=blocks,
+                rtl=True,
+                photos=[_INPUT_PHOTO],
+                documents=[
+                    raw.types.InputDocument(
+                        id=21,
+                        access_hash=22,
+                        file_reference=b"video",
+                    ),
+                ],
+                users=[
+                    raw.types.InputUserFromMessage(
+                        peer=raw.types.InputPeerChannel(
+                            channel_id=_SOURCE_ID,
+                            access_hash=0,
+                        ),
+                        msg_id=7,
+                        user_id=5,
+                    ),
+                ],
+            ),
+        )
+    )
+
+
+async def test_a_map_of_a_rich_message_sent_anew_is_sent_as_the_point_it_shows(
+    client: MagicMock,
+    deliveries: Deliveries,
+) -> None:
+    caption = raw.types.PageCaption(
+        text=raw.types.TextPlain(text="Here"),
+        credit=raw.types.TextEmpty(),
+    )
+
+    # Telegram's answer holds its lists as `List`, a `list` that is also a `TLObject`.
+    details = raw.types.PageBlockDetails(
+        blocks=List(
+            [
+                raw.types.PageBlockMap(
+                    geo=raw.types.GeoPoint(
+                        long=30.5,
+                        lat=50.4,
+                        access_hash=9,
+                        accuracy_radius=5,
+                    ),
+                    zoom=15,
+                    w=600,
+                    h=300,
+                    caption=caption,
+                ),
+            ]
+        ),
+        title=raw.types.TextPlain(text="Where"),
+    )
+
+    [query] = await _sent_anew(
+        client,
+        deliveries=deliveries,
+        items=(
+            Item(
+                media=None,
+                text=FormattedText(text="Where"),
+                invert_media=False,
+                rich=raw.types.RichMessage(
+                    blocks=List([details]),
+                    photos=[],
+                    documents=[],
+                ),
+            ),
+        ),
+    )
+
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMessage(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            message="",
+            random_id=0,
+            rich_message=raw.types.InputRichMessage(
+                blocks=[
+                    raw.types.PageBlockDetails(
+                        blocks=[
+                            raw.types.InputPageBlockMap(
+                                geo=raw.types.InputGeoPoint(
+                                    lat=50.4,
+                                    long=30.5,
+                                    accuracy_radius=5,
+                                ),
+                                zoom=15,
+                                w=600,
+                                h=300,
+                                caption=caption,
+                            ),
+                        ],
+                        title=raw.types.TextPlain(text="Where"),
+                    ),
+                ],
+                photos=[],
+                documents=[],
+                users=[],
+            ),
+        )
+    )

@@ -26,6 +26,7 @@ __all__ = [
     "Config",
     "ConfigError",
     "Mode",
+    "Rich",
     "Route",
     "Sources",
     "Template",
@@ -67,6 +68,15 @@ class Mode(StrEnum):
 
     FORWARD = "forward"
     COPY = "copy"
+
+
+class Rich(StrEnum):
+    """How a route sends a rich message: whole, its blocks as ordinary messages in order, or its photos and videos as
+    albums under its whole text."""
+
+    WHOLE = "whole"
+    MESSAGES = "messages"
+    ALBUMS = "albums"
 
 
 def _bare_tags(tags: frozenset[str]) -> frozenset[str]:
@@ -178,13 +188,16 @@ class Route(_Model):
     )
 
     template: Template | None = None
+    rich: Rich = Rich.WHOLE
 
     @model_validator(mode="after")
     def _rewrite_only_copies(self) -> Self:
-        if (self.replace_words or self.replace_patterns or self.template is not None) and self.mode is Mode.FORWARD:
+        if (
+            self.replace_words or self.replace_patterns or self.template is not None or self.rich is not Rich.WHOLE
+        ) and self.mode is Mode.FORWARD:
             msg: str = (
-                "replace_words, replace_patterns and template need `mode: copy`,"
-                " since a forward keeps the text as it is"
+                "replace_words, replace_patterns, template and rich need `mode: copy`,"
+                " since a forward keeps the post as it is"
             )
 
             raise ValueError(msg)

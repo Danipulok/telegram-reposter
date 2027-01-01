@@ -47,7 +47,7 @@ The first line ends with one of these. It says what the config does now, which m
 | `forwards it` | It forwards the post. |
 | `copies it as it is` | It copies the post with no change. |
 | `sends it anew:` | It sends the post as a new message. The text it sends follows. |
-| `sends it anew as plain text, without its rich content:` | A rich message (a post built of blocks) whose text the route changes. |
+| `sends it anew as a rich message:` | A rich message (a post built of blocks) that a route with `rich: whole` changes. The words of its blocks follow. |
 | `cannot send it: ...` | It cannot send the post. The reason follows. |
 
 ??? note "An album, a long text, several signatures"

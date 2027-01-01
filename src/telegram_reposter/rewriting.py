@@ -1,15 +1,16 @@
 """What a copying route sends anew: the post with its words and patterns replaced, then wrapped in its template."""
 
+import dataclasses
 import functools
 import re
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from pyrogram import enums, raw, types
 
-from telegram_reposter.config import PLACEHOLDER
+from telegram_reposter import blocks, flattening
+from telegram_reposter.config import PLACEHOLDER, Rich
 from telegram_reposter.formatted import FormattedText
-from telegram_reposter.sending import is_sendable_anew
+from telegram_reposter.sending import Item, is_sendable_anew
 
 if TYPE_CHECKING:
     import random
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from telegram_reposter.config import Route, Template
 
 __all__ = [
-    "Item",
+    "is_flattened",
     "is_protected",
     "is_sendable",
     "rewritten",
@@ -38,19 +39,8 @@ _GROUPS: Final[frozenset[enums.ChatType]] = frozenset(
 
 _NOTHING: Final[FormattedText] = FormattedText(text="")
 
-
-@dataclass(frozen=True, slots=True)
-class Item:
-    """One message of a post to send anew: the source's media, and its text as the route makes it.
-
-    `download_from` is the source message when its chat restricts forwarding, so its photo or document is downloaded
-    and uploaded again.
-    """
-
-    media: raw.base.MessageMedia | None
-    text: FormattedText
-    invert_media: bool
-    download_from: types.Message | None = None
+# A rich message's blocks take the place of `{text}` in its template, which this one character holds meanwhile.
+_STAND_IN: Final[str] = "\ufffc"
 
 
 def rewritten(
@@ -62,13 +52,39 @@ def rewritten(
     """`messages` as `route` sends them anew; nothing when it changes no text or formatting of a post that can be
     forwarded, or the post is protected and cannot be sent anew.
 
-    A template goes on the first message with text, the first one when none has, and only on a post that can be sent
-    anew; any other is copied as it is.
+    A route with `rich` sends a rich message as ordinary messages, always anew. A template goes on the first message
+    with text, else on the first file, else on the first one, and only on a post that can be sent anew; any other is
+    copied as it is.
     """
     protected = is_protected(messages)
 
+    if is_flattened(route, messages=messages):
+        flat = flattening.flattened(
+            messages[0],
+            layout=route.rich,
+            protected=protected,
+        )
+
+        worded = _worded(
+            route,
+            items=flat,
+            message=messages[0],
+            chance=chance,
+        )
+
+        # Telegram refuses a message with no words and no file, so words a replacement left blank are left out.
+        kept = tuple(item for item in worded if item.media is not None or item.text.text.strip())
+        return kept or worded[:1]
+
     if not protected and not route.replace_words and not route.replace_patterns and route.template is None:
         return ()
+
+    if not protected and messages[0].rich_message is not None:
+        return _reblocked(
+            route,
+            message=messages[0],
+            chance=chance,
+        )
 
     sources = _sources(messages)
     sendable = is_sendable(messages)
@@ -78,31 +94,105 @@ def rewritten(
     if protected and not sendable:
         return ()
 
-    texts = [_replaced(route, source=source) for source in sources]
-    if route.template is not None and sendable:
-        first = next((index for index, text in enumerate(texts) if text.text), 0)
-        texts[first] = _templated(
-            route.template,
-            text=texts[first],
-            message=messages[0],
-            chance=chance,
-        )
-
-    if not protected and all(
-        text.text == source.message and text.entities == tuple(source.entities or ())
-        for text, source in zip(texts, sources, strict=True)
-    ):
-        return ()
-
-    return tuple(
+    items = tuple(
         Item(
             media=source.media,
-            text=text,
+            text=FormattedText.from_telegram(
+                source.message,
+                entities=source.entities or [],
+            ),
             invert_media=bool(source.invert_media),
             download_from=message if protected else None,
         )
-        for text, source, message in zip(texts, sources, messages, strict=True)
+        for source, message in zip(sources, messages, strict=True)
     )
+
+    worded = _worded(
+        route,
+        items=items,
+        message=messages[0],
+        chance=chance if sendable else None,
+    )
+
+    if not protected and worded == items:
+        return ()
+
+    return worded
+
+
+def _worded(
+    route: Route,
+    *,
+    items: tuple[Item, ...],
+    message: types.Message,
+    chance: random.Random | None,
+) -> tuple[Item, ...]:
+    """`items` with the route's words and patterns replaced, and its template on the first one with text, else on the
+    first file, unless there is no `chance` to pick a signature with."""
+    texts = [_replaced(route, text=item.text) for item in items]
+    if route.template is not None and chance is not None and texts:
+        with_file = next((index for index, item in enumerate(items) if item.media is not None), 0)
+        first = next((index for index, text in enumerate(texts) if text.text.strip()), with_file)
+        texts[first] = _templated(
+            route.template,
+            text=texts[first],
+            message=message,
+            chance=chance,
+        )
+
+    return tuple(
+        dataclasses.replace(
+            item,
+            text=text,
+        )
+        for item, text in zip(items, texts, strict=True)
+    )
+
+
+def _reblocked(
+    route: Route,
+    *,
+    message: types.Message,
+    chance: random.Random,
+) -> tuple[Item, ...]:
+    """The rich message of `message` with the route's words replaced inside its blocks and its template around them."""
+    frames: tuple[FormattedText, ...] = (_NOTHING, _NOTHING)
+    if route.template is not None:
+        framed = _templated(
+            route.template,
+            text=FormattedText(text=_STAND_IN),
+            message=message,
+            chance=chance,
+        )
+
+        frames = framed.parted(_STAND_IN)
+
+    rich = blocks.reworded(
+        message.raw.rich_message,  # type: ignore[union-attr, arg-type]
+        rewording=lambda text: _replaced(route, text=text),
+        frames=frames,
+    )
+
+    if rich is None:
+        return ()
+
+    item = Item(
+        media=None,
+        text=blocks.words(rich),
+        invert_media=False,
+        rich=rich,
+    )
+
+    return (item,)
+
+
+def is_flattened(
+    route: Route,
+    *,
+    messages: Sequence[types.Message],
+) -> bool:
+    """Whether `route` sends the post's rich message as ordinary messages."""
+    return route.rich is not Rich.WHOLE and messages[0].rich_message is not None
 
 
 def is_protected(messages: Sequence[types.Message]) -> bool:
@@ -129,13 +219,8 @@ def _sources(messages: Sequence[types.Message]) -> list[raw.types.Message]:
 def _replaced(
     route: Route,
     *,
-    source: raw.types.Message,
+    text: FormattedText,
 ) -> FormattedText:
-    text = FormattedText.from_telegram(
-        source.message,
-        entities=source.entities or [],
-    )
-
     for old, new in route.replace_words.items():
         text = text.replaced(
             re.compile(re.escape(old)),
@@ -226,7 +311,7 @@ def _origin(message: types.Message) -> FormattedText | None:
             url=f"https://t.me/c/{-chat.id - _CHANNEL_ID_SHIFT}/{origin.message_id}",
         )
 
-        return FormattedText.covered(chat.title or "", entity=link)
+        return FormattedText(text=chat.title or "").covering(link)
 
     if isinstance(origin, types.MessageOriginUser) and origin.sender_user is not None:
         # The sender names the user through the source message, which works for a user the account never met.
@@ -236,7 +321,7 @@ def _origin(message: types.Message) -> FormattedText | None:
             user_id=origin.sender_user.id,
         )
 
-        return FormattedText.covered(origin.sender_user.full_name or "", entity=mention)
+        return FormattedText(text=origin.sender_user.full_name or "").covering(mention)
 
     if isinstance(origin, types.MessageOriginChat) and origin.sender_chat is not None:
         return FormattedText(text=origin.sender_chat.title or "")
