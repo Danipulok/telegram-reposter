@@ -26,6 +26,7 @@ from telegram_reposter.formatted import FormattedText
 from telegram_reposter.rewriting import Item
 from telegram_reposter.sending import Limits, Post, Sender, read_limits
 from telegram_reposter.types import ChatIdType
+from tests.builders.tree import build_tree
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -687,16 +688,18 @@ async def test_a_text_sent_anew_is_one_message_with_its_entities(
         items=(_item(media),),
     )
 
-    assert query == raw.functions.messages.SendMessage(
-        peer=raw.types.InputPeerChannel(
-            channel_id=-2001,
-            access_hash=0,
-        ),
-        message="Mirror",
-        random_id=0,
-        no_webpage=no_webpage,
-        invert_media=True,
-        entities=[_BOLD],
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMessage(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            message="Mirror",
+            random_id=0,
+            no_webpage=no_webpage,
+            invert_media=True,
+            entities=[_BOLD],
+        )
     )
 
 
@@ -876,16 +879,18 @@ async def test_media_sent_anew_keeps_its_spoiler_timer_and_video(
         items=(_item(media),),
     )
 
-    assert query == raw.functions.messages.SendMedia(
-        peer=raw.types.InputPeerChannel(
-            channel_id=-2001,
-            access_hash=0,
-        ),
-        media=sent,
-        message="Mirror",
-        random_id=0,
-        invert_media=True,
-        entities=[_BOLD],
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMedia(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
+            ),
+            media=sent,
+            message="Mirror",
+            random_id=0,
+            invert_media=True,
+            entities=[_BOLD],
+        )
     )
 
 
@@ -907,36 +912,38 @@ async def test_an_album_sent_anew_is_one_request_with_every_item(
         items=items,
     )
 
-    assert query == raw.functions.messages.SendMultiMedia(
-        peer=raw.types.InputPeerChannel(
-            channel_id=-2001,
-            access_hash=0,
-        ),
-        multi_media=[
-            raw.types.InputSingleMedia(
-                media=raw.types.InputMediaPhoto(
-                    id=_INPUT_PHOTO,
-                    spoiler=None,
-                ),
-                random_id=0,
-                message="Mirror",
-                entities=[_BOLD],
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.SendMultiMedia(
+            peer=raw.types.InputPeerChannel(
+                channel_id=-2001,
+                access_hash=0,
             ),
-            raw.types.InputSingleMedia(
-                media=raw.types.InputMediaDocument(
-                    id=raw.types.InputDocument(
-                        id=21,
-                        access_hash=22,
-                        file_reference=b"video",
+            multi_media=[
+                raw.types.InputSingleMedia(
+                    media=raw.types.InputMediaPhoto(
+                        id=_INPUT_PHOTO,
+                        spoiler=None,
                     ),
-                    spoiler=None,
+                    random_id=0,
+                    message="Mirror",
+                    entities=[_BOLD],
                 ),
-                random_id=1,
-                message="",
-                entities=[],
-            ),
-        ],
-        invert_media=True,
+                raw.types.InputSingleMedia(
+                    media=raw.types.InputMediaDocument(
+                        id=raw.types.InputDocument(
+                            id=21,
+                            access_hash=22,
+                            file_reference=b"video",
+                        ),
+                        spoiler=None,
+                    ),
+                    random_id=1,
+                    message="",
+                    entities=[],
+                ),
+            ],
+            invert_media=True,
+        )
     )
 
 
@@ -2098,9 +2105,11 @@ async def test_a_protected_document_is_uploaded_again_as_the_same_kind(
     )
 
     query = client.invoke.await_args_list[0].args[0]
-    assert query == raw.functions.messages.UploadMedia(
-        peer=_TARGET,
-        media=upload,
+    assert build_tree(query) == build_tree(
+        raw.functions.messages.UploadMedia(
+            peer=_TARGET,
+            media=upload,
+        )
     )
 
 
